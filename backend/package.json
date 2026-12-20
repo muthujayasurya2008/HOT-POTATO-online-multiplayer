@@ -1,0 +1,19 @@
+{
+  "name": "hot-potato-backend",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Authoritative real-time multiplayer backend for HOT POTATO (HTTP REST + WebSocket + SQLite).",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "pg": "^8.23.1",
+    "ws": "^8.18.0"
+  }
+}

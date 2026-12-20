@@ -1,0 +1,34 @@
+node_modules/
+dist/
+build/
+.cache/
+.env*
+.vite/
+vite.config.*.timestamp-*
+*.tsbuildinfo
+*-debug.log*
+logs/
+*.log
+.claude-replay.*
+.tmp-*
+/.figma/design-context/
+
+# Platform-managed agentplat state, not project source. In the
+# client-initiated single-repo workspace layout (make's `Path: "."` spec) the
+# repo root IS the workspace root, so these land inside this repo rather than
+# beside it.
+/.plugins/
+/.opencode-skills/
+
+# Backend runtime & secrets
+backend/data/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+
+# Android signing secrets
+flutter_app/android/key.properties
+*.jks
+*.keystore
+flutter_app/build/
+flutter_app/.dart_tool/

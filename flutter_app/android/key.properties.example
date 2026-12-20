@@ -1,0 +1,8 @@
+# Copy to `key.properties` (git-ignored) to sign release APKs with your own keystore.
+# Generate a keystore with:
+#   keytool -genkey -v -keystore ~/hot-potato-release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias hotpotato
+
+storePassword=REPLACE_WITH_STORE_PASSWORD
+keyPassword=REPLACE_WITH_KEY_PASSWORD
+keyAlias=hotpotato
+storeFile=/absolute/path/to/hot-potato-release.jks

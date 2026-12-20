@@ -1,0 +1,24 @@
+services:
+  - type: web
+    name: hot-potato-server
+    runtime: docker
+    plan: free
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: PORT
+        value: 8787
+      - key: PROXIMITY_RSSI_THRESHOLD
+        value: -45
+      - key: PROXIMITY_COOLDOWN_MS
+        value: 3000
+      - key: PROXIMITY_CONSECUTIVE_HITS
+        value: 3
+      - key: DATABASE_URL
+        sync: false # Paste your free Neon.tech or Supabase PostgreSQL connection string here

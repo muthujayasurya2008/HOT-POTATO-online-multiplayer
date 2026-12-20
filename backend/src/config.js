@@ -1,0 +1,55 @@
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+function intEnv(name, fallback, min = 1, max = Number.MAX_SAFE_INTEGER) {
+  const raw = process.env[name];
+  if (raw === undefined || raw === '') return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed) || parsed < min || parsed > max) {
+    throw new Error(`Invalid numeric env ${name}=${raw}`);
+  }
+  return parsed;
+}
+
+export const config = Object.freeze({
+  host: process.env.HOST ?? '0.0.0.0',
+  port: intEnv('PORT', 8787, 1, 65535),
+  dbPath: process.env.DB_PATH ?? path.resolve(__dirname, '..', 'data', 'hot_potato.sqlite'),
+  schemaPath: path.resolve(__dirname, '..', 'schema.sql'),
+  appVersion: process.env.APP_VERSION ?? '1.0.0',
+  maxPlayersDefault: intEnv('MAX_PLAYERS', 32, 2, 500),
+  minDurationSec: 15,
+  maxDurationSec: 1800,
+  roomTtlMs: intEnv('ROOM_TTL_MS', 2 * 60 * 60 * 1000, 60_000),
+  sessionTtlMs: intEnv('SESSION_TTL_MS', 30 * 24 * 60 * 60 * 1000, 60_000),
+  countdownMs: intEnv('COUNTDOWN_MS', 3000, 500, 15_000),
+  countdownGoDelayMs: intEnv('COUNTDOWN_GO_DELAY_MS', 600, 0, 5000),
+  invisibleHoldMs: intEnv('INVISIBLE_HOLD_MS', 10_000, 500, 60_000),
+  proximityRssiThreshold: intEnv('PROXIMITY_RSSI_THRESHOLD', -45, -100, -10),
+  proximityCooldownMs: intEnv('PROXIMITY_COOLDOWN_MS', 3000, 500, 30_000),
+  proximityReportMaxAgeMs: intEnv('PROXIMITY_REPORT_MAX_AGE_MS', 2000, 250, 10_000),
+  proximityConsecutiveHits: intEnv('PROXIMITY_CONSECUTIVE_HITS', 3, 1, 10),
+  passConfirmMs: intEnv('PASS_CONFIRM_MS', 0, 0, 5000),
+  reconnectGraceMs: intEnv('RECONNECT_GRACE_MS', 20_000, 500, 300_000),
+  tickIntervalMs: intEnv('TICK_INTERVAL_MS', 100, 25, 1000),
+  rateLimitWindowMs: 60_000,
+  rateLimitAuthMax: intEnv('RATE_LIMIT_AUTH_MAX', 40, 5, 10_000),
+  corsOrigins: process.env.CORS_ORIGINS ?? '*',
+});
+
+export const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+export const AVATAR_COLORS = Object.freeze([
+  '#ff627a',
+  '#c4a8ff',
+  '#ff9b48',
+  '#76e9c1',
+  '#5bc0ff',
+  '#ffd166',
+  '#ff7ab6',
+  '#9ef01a',
+]);
+
+export const MODES = Object.freeze(['classic', 'double', 'invisible']);
+export const PRIVACY_OPTIONS = Object.freeze(['Private', 'Nearby']);

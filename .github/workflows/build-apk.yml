@@ -1,0 +1,73 @@
+name: Build HOT POTATO (Backend + Android APK)
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      api_base_url:
+        description: 'Production backend base URL (e.g. https://hot-potato-api.onrender.com)'
+        required: false
+        default: ''
+
+jobs:
+  backend-tests:
+    name: Backend Multiplayer Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci
+      - run: npm test
+
+  android-apk:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+    needs: backend-tests
+    defaults:
+      run:
+        working-directory: flutter_app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.29.0'
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test
+      - name: Build Debug APK
+        run: |
+          if [ -n "${{ github.event.inputs.api_base_url }}" ]; then
+            flutter build apk --debug --dart-define=API_BASE_URL=${{ github.event.inputs.api_base_url }}
+          else
+            flutter build apk --debug
+          fi
+      - name: Build Release APK
+        run: |
+          if [ -n "${{ github.event.inputs.api_base_url }}" ]; then
+            flutter build apk --release --dart-define=API_BASE_URL=${{ github.event.inputs.api_base_url }}
+          else
+            flutter build apk --release
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hot-potato-debug-apk
+          path: flutter_app/build/app/outputs/flutter-apk/app-debug.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hot-potato-release-apk
+          path: flutter_app/build/app/outputs/flutter-apk/app-release.apk

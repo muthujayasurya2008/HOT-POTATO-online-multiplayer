@@ -1,0 +1,10 @@
+{
+  "description": "Play a suspenseful multiplayer party game with friends nearby, passing visible or secret virtual bombs in fast-paced rounds.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}
