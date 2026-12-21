@@ -19,6 +19,7 @@ import 'screens/room_created_screen.dart';
 import 'screens/settings_screen.dart';
 import 'screens/splash_screen.dart';
 import 'widgets/app_icons.dart';
+import 'widgets/result_announcements.dart';
 import 'widgets/ui_components.dart';
 
 class AppShell extends StatelessWidget {
@@ -71,6 +72,11 @@ class AppShell extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final screen = ctrl.screen;
+    final resultData = ctrl.room?.lastResult;
+    final activeAnnouncement =
+        screen == AppScreen.result && resultData != null
+            ? ctrl.announcementStage
+            : ResultAnnouncementStage.none;
     final wide = screen == AppScreen.home || screen == AppScreen.splash;
     final showBack = !wide &&
         screen != AppScreen.countdown &&
@@ -83,7 +89,9 @@ class AppShell extends StatelessWidget {
       canPop: screen == AppScreen.home || screen == AppScreen.login,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) {
-          if (playing) {
+          if (activeAnnouncement != ResultAnnouncementStage.none) {
+            ctrl.advanceAnnouncement();
+          } else if (playing) {
             ctrl.leaveRoom(fromLiveMatch: true);
           } else {
             ctrl.goBack();
@@ -257,6 +265,31 @@ class AppShell extends StatelessWidget {
                     ),
                 ],
               ),
+
+              // Full-screen post-explosion / post-voting announcements
+              if (activeAnnouncement != ResultAnnouncementStage.none &&
+                  resultData != null)
+                Positioned.fill(
+                  child: AnimatedSwitcher(
+                    duration: Duration(
+                      milliseconds: ctrl.prefs.animation ? 280 : 0,
+                    ),
+                    child: activeAnnouncement ==
+                            ResultAnnouncementStage.candidateReveal
+                        ? CandidateRevealOverlay(
+                            key: ValueKey('candidates_${resultData.matchId}'),
+                            result: resultData,
+                            animate: ctrl.prefs.animation,
+                            onContinue: ctrl.advanceAnnouncement,
+                          )
+                        : DareGiverAnnouncementOverlay(
+                            key: ValueKey('dare_${resultData.matchId}'),
+                            result: resultData,
+                            animate: ctrl.prefs.animation,
+                            onContinue: ctrl.advanceAnnouncement,
+                          ),
+                  ),
+                ),
 
               // Toast notice banner
               if (ctrl.notice.isNotEmpty)

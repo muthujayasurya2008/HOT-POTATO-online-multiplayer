@@ -350,12 +350,13 @@ describe('HOT POTATO authoritative multiplayer backend', () => {
     assert.equal(stacked.data.transferred, true);
     assert.deepEqual(stacked.data.room.match.holders, [h1, h1]);
 
-    // When the free third player taps the double holder, one bomb transfers cleanly in 1 hit.
+    // When the free third player taps the double holder during Bomb 0's cooldown,
+    // Bomb 0 stays locked on h1 and the eligible Bomb 1 transfers cleanly in 1 hit!
     const passed = await byId.get(h1).req('POST', `/api/rooms/${code}/proximity`, {
       readings: [{ tag: freeTag, source: 'nfc' }],
     });
     assert.equal(passed.data.transferred, true);
-    assert.deepEqual(passed.data.room.match.holders, [freeId, h1]);
+    assert.deepEqual(passed.data.room.match.holders, [h1, freeId]);
 
     await p1.req('POST', `/api/rooms/${code}/close`);
     await Promise.all([p1.disconnectWs(), p2.disconnectWs(), p3.disconnectWs()]);

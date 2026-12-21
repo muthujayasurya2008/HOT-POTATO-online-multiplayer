@@ -3,7 +3,6 @@ import '../../core/theme/app_theme.dart';
 import '../../core/utils/formatters.dart';
 import '../../data/repositories/app_controller.dart';
 import '../../domain/models/game_mode.dart';
-import '../../domain/models/room_models.dart';
 import '../widgets/app_icons.dart';
 import '../widgets/ui_components.dart';
 
@@ -93,17 +92,6 @@ class ResultScreen extends StatelessWidget {
     final mode = GameModeInfo.byId(result.mode);
     final lost = result.finalHolderIds.contains(meId);
     final accent = lost ? AppColors.hot : AppColors.mint;
-    final dare = result.dare;
-    MatchResultPlayer? findResultPlayer(String? id) {
-      if (id == null) return null;
-      for (final p in result.players) {
-        if (p.id == id) return p;
-      }
-      return null;
-    }
-
-    final giver = findResultPlayer(dare?.giverId);
-    final receiver = findResultPlayer(dare?.receiverId);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -205,35 +193,6 @@ class ResultScreen extends StatelessWidget {
             ],
           ),
         ),
-        if (dare != null && receiver != null) ...[
-          const SizedBox(height: 14),
-          PanelCard(
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'DARE ASSIGNMENT',
-                  style: AppTypography.label(color: AppColors.muted),
-                ),
-                const SizedBox(height: 10),
-                Text(
-                  giver != null
-                      ? '${giver.name} gives a dare to ${receiver.name}'
-                      : 'Dare Receiver: ${receiver.name}',
-                  style: AppTypography.body(size: 15, weight: FontWeight.w700),
-                ),
-                if (dare.voteX != null && dare.voteY != null) ...[
-                  const SizedBox(height: 6),
-                  Text(
-                    'Hidden vote — X: ${dare.voteX!.count}, Y: ${dare.voteY!.count}${dare.reason == 'voting_tie' ? ' (tie broken randomly)' : ''}',
-                    style: AppTypography.body(size: 13, color: AppColors.muted),
-                  ),
-                ],
-              ],
-            ),
-          ),
-        ],
         const SizedBox(height: 14),
         PlayerGrid(
           players: room.players,

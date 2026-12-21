@@ -472,11 +472,66 @@ export class GameEngine {
     return { transferred, room };
   }
 
+  #pairKey(userA, userB) {
+    return userA < userB ? `${userA}|${userB}` : `${userB}|${userA}`;
+  }
+
+  #isBombOnCooldown(match, slotIdx, now) {
+    const cooldown = match.cooldowns[slotIdx];
+    return Boolean(cooldown && now < cooldown.until);
+  }
+
+  #isPairLocked(match, userA, userB, now) {
+    const until = match.pairCooldowns.get(this.#pairKey(userA, userB));
+    return Boolean(until && now < until);
+  }
+
+  #clearStreaksForTransfer(match, slotIdx, userA, userB) {
+    const pairAB = `${userA}:${userB}`;
+    const pairBA = `${userB}:${userA}`;
+    for (const k of [...match.streaks.keys()]) {
+      if (k.startsWith(`${slotIdx}:`) || k.endsWith(`:${pairAB}`) || k.endsWith(`:${pairBA}`)) {
+        match.streaks.delete(k);
+      }
+    }
+  }
+
+  #applyTransfer(room, match, slotIdx, fromId, toId, now, via = 'ble') {
+    match.holders[slotIdx] = toId;
+    this.#recordBombReceipt(match, slotIdx, toId, fromId);
+
+    const cooldownUntil = now + this.cfg.proximityCooldownMs;
+    // Independent per-bomb cooldown: this bomb cannot transfer again to ANY player until cooldown expires.
+    match.cooldowns[slotIdx] = {
+      blockedUserId: fromId,
+      until: cooldownUntil,
+    };
+    // First-tap anti-swap lock: conflicting reverse/simultaneous requests between this exact pair
+    // cannot bounce another bomb back during this transfer's cooldown window.
+    match.pairCooldowns.set(this.#pairKey(fromId, toId), cooldownUntil);
+
+    match.sightings.delete(`${fromId}->${toId}`);
+    match.sightings.delete(`${toId}->${fromId}`);
+    this.#clearStreaksForTransfer(match, slotIdx, fromId, toId);
+
+    if (room.setup.mode === 'invisible') {
+      // NEVER record public pass history in Invisible Bomb mode!
+      match.secretReceivedAt = now;
+    } else {
+      match.passed = via === 'nfc'
+        ? { index: slotIdx, from: fromId, to: toId, at: now, via: 'nfc' }
+        : { index: slotIdx, from: fromId, to: toId, at: now };
+    }
+  }
+
   #tryInstantNfcTransfer(room, userA, userB, now) {
     const match = room.match;
     const pA = room.players.find((p) => p.id === userA);
     const pB = room.players.find((p) => p.id === userB);
     if (!pA?.connected || !pB?.connected) return false;
+
+    // First-tap priority: reject conflicting/simultaneous taps between a pair still in cooldown.
+    if (this.#isPairLocked(match, userA, userB, now)) return false;
 
     const isDouble = room.setup.mode === 'double';
     const slotsA = [];
@@ -487,28 +542,23 @@ export class GameEngine {
     }
     // Neither has a bomb.
     if (slotsA.length === 0 && slotsB.length === 0) return false;
-    // Outside Double Bomb mode, or when one player already holds both bombs and taps another holder, skip.
+    // Outside Double Bomb mode, do not transfer when both players hold a bomb.
     if (!isDouble && slotsA.length > 0 && slotsB.length > 0) return false;
-
-    const canTransferSlot = (slotIdx, targetId) => {
-      const cooldown = match.cooldowns[slotIdx];
-      return !(cooldown && now < cooldown.until && cooldown.blockedUserId === targetId);
-    };
 
     let index = -1;
     let fromId = null;
     let toId = null;
 
+    // One-way transfer: initiator's eligible bomb transfers first (never swapped!).
     if (slotsA.length > 0 && (slotsB.length === 0 || isDouble)) {
-      const ready = slotsA.find((s) => canTransferSlot(s, userB));
+      const ready = slotsA.find((s) => !this.#isBombOnCooldown(match, s, now));
       if (ready !== undefined) {
         index = ready;
         fromId = userA;
         toId = userB;
       }
-    }
-    if (index === -1 && slotsB.length > 0 && (slotsA.length === 0 || isDouble)) {
-      const ready = slotsB.find((s) => canTransferSlot(s, userA));
+    } else if (slotsB.length > 0 && slotsA.length === 0) {
+      const ready = slotsB.find((s) => !this.#isBombOnCooldown(match, s, now));
       if (ready !== undefined) {
         index = ready;
         fromId = userB;
@@ -517,29 +567,7 @@ export class GameEngine {
     }
     if (index === -1) return false;
 
-    match.holders[index] = toId;
-    this.#recordBombReceipt(match, index, toId, fromId);
-    match.cooldowns[index] = {
-      blockedUserId: fromId,
-      until: now + this.cfg.proximityCooldownMs,
-    };
-    match.sightings.delete(`${fromId}->${toId}`);
-    match.sightings.delete(`${toId}->${fromId}`);
-    for (const k of [...match.streaks.keys()]) {
-      if (k.startsWith(`${index}:`)) match.streaks.delete(k);
-    }
-
-    if (room.setup.mode === 'invisible') {
-      match.secretReceivedAt = now;
-    } else {
-      match.passed = {
-        index,
-        from: fromId,
-        to: toId,
-        at: now,
-        via: 'nfc',
-      };
-    }
+    this.#applyTransfer(room, match, index, fromId, toId, now, 'nfc');
     return true;
   }
 
@@ -568,8 +596,14 @@ export class GameEngine {
       const holder = room.players.find((p) => p.id === holderId);
       if (!holder || !holder.connected) continue;
 
-      const cooldown = match.cooldowns[index];
-      const blockedUserId = cooldown && now < cooldown.until ? cooldown.blockedUserId : null;
+      // Independent per-bomb cooldown: skip this bomb while its cooldown is active.
+      // Other bombs continue evaluating independently.
+      if (this.#isBombOnCooldown(match, index, now)) {
+        for (const k of [...match.streaks.keys()]) {
+          if (k.startsWith(`${index}:`)) match.streaks.delete(k);
+        }
+        continue;
+      }
 
       let bestTargetId = null;
       let bestRssi = -Infinity;
@@ -579,7 +613,8 @@ export class GameEngine {
         if (cand.id === holderId) continue;
         // Double Bomb allows both bombs to be held by the same player.
         if (room.setup.mode !== 'double' && match.holders.includes(cand.id)) continue;
-        if (blockedUserId && cand.id === blockedUserId) continue;
+        // Prevent conflicting reverse/swap transfer with a pair still in cooldown.
+        if (this.#isPairLocked(match, holderId, cand.id, now)) continue;
 
         const rssi = this.#effectiveRssi(match, holderId, cand.id, now);
         if (rssi !== null && rssi >= threshold && rssi > bestRssi) {
@@ -604,31 +639,8 @@ export class GameEngine {
       match.streaks.set(streakKey, nextCount);
 
       if (nextCount >= requiredHits) {
-        // Execute authoritative automatic transfer.
-        match.holders[index] = bestTargetId;
-        this.#recordBombReceipt(match, index, bestTargetId, holderId);
-        match.cooldowns[index] = {
-          blockedUserId: holderId,
-          until: now + this.cfg.proximityCooldownMs,
-        };
-        // Clear sightings between the pair and streaks for this slot.
-        match.sightings.delete(`${holderId}->${bestTargetId}`);
-        match.sightings.delete(`${bestTargetId}->${holderId}`);
-        for (const k of [...match.streaks.keys()]) {
-          if (k.startsWith(`${index}:`)) match.streaks.delete(k);
-        }
-
-        if (room.setup.mode === 'invisible') {
-          // NEVER record public pass history in Invisible Bomb mode!
-          match.secretReceivedAt = now;
-        } else {
-          match.passed = {
-            index,
-            from: holderId,
-            to: bestTargetId,
-            at: now,
-          };
-        }
+        // Execute authoritative one-way automatic transfer.
+        this.#applyTransfer(room, match, index, holderId, bestTargetId, now, 'ble');
         anyTransfer = true;
       }
     }
@@ -766,6 +778,7 @@ export class GameEngine {
       sightings: new Map(),
       streaks: new Map(),
       cooldowns: new Array(holderCount).fill(null),
+      pairCooldowns: new Map(),
     };
     for (let i = 0; i < picked.length; i += 1) {
       this.#recordBombReceipt(room.match, i, picked[i], null);
@@ -1065,18 +1078,23 @@ export class GameEngine {
 
     if (room.status === 'active' && room.match) {
       const m = room.match;
-      const myBombIdx = m.holders.indexOf(viewerUserId);
+      const myBombSlots = [];
+      for (let i = 0; i < m.holders.length; i += 1) {
+        if (m.holders[i] === viewerUserId) myBombSlots.push(i);
+      }
+      let activeCooldownUntil = null;
+      if (!isInvisible && myBombSlots.length > 0) {
+        const allOnCooldown = myBombSlots.every((s) => this.#isBombOnCooldown(m, s, now));
+        if (allOnCooldown) {
+          activeCooldownUntil = Math.min(...myBombSlots.map((s) => m.cooldowns[s].until));
+        }
+      }
       const bleConfig = {
         roomTag: m.roomTag,
         myTag: m.bleTagByUser.get(viewerUserId) ?? null,
         rssiThreshold: this.cfg.proximityRssiThreshold,
         cooldownMs: this.cfg.proximityCooldownMs,
-        cooldownUntil: !isInvisible &&
-          myBombIdx >= 0 &&
-          m.cooldowns[myBombIdx] &&
-          m.cooldowns[myBombIdx].until > now
-          ? m.cooldowns[myBombIdx].until
-          : null,
+        cooldownUntil: activeCooldownUntil,
       };
       if (isInvisible) {
         const youHoldBomb = m.holders[0] === viewerUserId;
@@ -1101,7 +1119,7 @@ export class GameEngine {
           startedAt: m.startedAt,
           deadline: m.deadline,
           secretMode: false,
-          youHoldBomb: myBombIdx >= 0,
+          youHoldBomb: myBombSlots.length > 0,
           holdUntil: null,
           secretReceivedAt: null,
           retry: false,

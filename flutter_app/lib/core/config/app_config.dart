@@ -9,11 +9,11 @@ class AppConfig {
   static const String appName = 'HOT POTATO';
   static const String appVersion = '1.0.0';
 
-  /// Default points to the Android emulator loopback bridge to host machine.
-  /// Override with `--dart-define=API_BASE_URL=https://...` for release builds.
+  /// Default points to the live online Render + PostgreSQL backend.
+  /// Override with `--dart-define=API_BASE_URL=https://...` if self-hosting elsewhere.
   static const String defaultServerUrl = String.fromEnvironment(
     'API_BASE_URL',
-    defaultValue: 'http://10.0.2.2:8787',
+    defaultValue: 'https://hot-potato-server-g5c4.onrender.com',
   );
 
   static const int minDurationSec = 15;

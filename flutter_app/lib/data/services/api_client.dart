@@ -75,7 +75,8 @@ class ApiClient {
     http.Response res;
     try {
       final encoded = body != null ? jsonEncode(body) : null;
-      const timeout = Duration(seconds: 10);
+      // Allow enough time for Render's free tier to wake from idle (~30-50s).
+      const timeout = Duration(seconds: 60);
       switch (method) {
         case 'GET':
           res = await _client.get(uri, headers: _headers()).timeout(timeout);

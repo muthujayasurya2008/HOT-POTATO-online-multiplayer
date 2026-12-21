@@ -13,6 +13,8 @@ import '../services/ble_proximity_service.dart';
 import '../services/storage_service.dart';
 import '../services/ws_client.dart';
 
+enum ResultAnnouncementStage { none, candidateReveal, dareGiver }
+
 class AppController extends ChangeNotifier {
   AppController({
     ApiClient? api,
@@ -48,6 +50,9 @@ class AppController extends ChangeNotifier {
   AppScreen connectBack = AppScreen.home;
   AppScreen issueBack = AppScreen.home;
   IssueType issue = IssueType.closed;
+  ResultAnnouncementStage announcementStage = ResultAnnouncementStage.none;
+  String? _announcedMatchId;
+  String? _lastBlastedMatchId;
 
   UserProfile? user;
   String? _token;
@@ -205,6 +210,42 @@ class AppController extends ChangeNotifier {
       }
     });
     notifyListeners();
+  }
+
+  void advanceAnnouncement() {
+    final result = room?.lastResult;
+    if (announcementStage == ResultAnnouncementStage.candidateReveal &&
+        result?.dare?.giverId != null) {
+      announcementStage = ResultAnnouncementStage.dareGiver;
+    } else {
+      announcementStage = ResultAnnouncementStage.none;
+    }
+    notifyListeners();
+  }
+
+  void _resetAnnouncementState() {
+    announcementStage = ResultAnnouncementStage.none;
+  }
+
+  void _scheduleResultAnnouncement(MatchResult result) {
+    // Prevent duplicate announcements from repeated events for the same round.
+    if (result.matchId.isNotEmpty && _announcedMatchId == result.matchId) {
+      return;
+    }
+    _announcedMatchId = result.matchId;
+
+    final dare = result.dare;
+    final hasVoteReveal = result.mode == GameModeId.doubleBomb &&
+        dare?.voteX != null &&
+        dare?.voteY != null;
+
+    if (hasVoteReveal) {
+      announcementStage = ResultAnnouncementStage.candidateReveal;
+    } else if (dare?.giverId != null && dare!.giverId!.isNotEmpty) {
+      announcementStage = ResultAnnouncementStage.dareGiver;
+    } else {
+      announcementStage = ResultAnnouncementStage.none;
+    }
   }
 
   void go(AppScreen page) {
@@ -529,6 +570,9 @@ class AppController extends ChangeNotifier {
       _api.setToken(null);
       user = null;
       room = null;
+      _resetAnnouncementState();
+      _announcedMatchId = null;
+      _lastBlastedMatchId = null;
       history = const [];
       connection = ConnectionPhase.disconnected;
       busy = false;
@@ -653,6 +697,7 @@ class AppController extends ChangeNotifier {
   Future<void> leaveRoom({bool fromLiveMatch = false}) async {
     final current = room;
     room = null;
+    _resetAnnouncementState();
     _syncBleWithRoom();
     if (current != null) {
       try {
@@ -669,6 +714,7 @@ class AppController extends ChangeNotifier {
   Future<void> closeRoom() async {
     final current = room;
     room = null;
+    _resetAnnouncementState();
     _syncBleWithRoom();
     if (current != null) {
       try {
@@ -824,20 +870,30 @@ class AppController extends ChangeNotifier {
         }
       case 'match_result':
         if (p != null) {
-          _audio.playBombBlast(soundEnabled: prefs.sound);
-          _applyRoomState(RoomState.fromJson(p), autoNavigate: true);
+          final parsed = RoomState.fromJson(p);
+          final matchId = parsed.lastResult?.matchId;
+          if (matchId == null ||
+              matchId.isEmpty ||
+              _lastBlastedMatchId != matchId) {
+            _lastBlastedMatchId = matchId;
+            _audio.playBombBlast(soundEnabled: prefs.sound);
+          }
+          _applyRoomState(parsed, autoNavigate: true);
           refreshProfile();
         }
       case 'room_closed':
         room = null;
+        _resetAnnouncementState();
         showIssueScreen(IssueCopy.fromReason(p?['reason'] as String?), AppScreen.home);
       case 'match_cancelled':
+        _resetAnnouncementState();
         if (room != null) {
           _ws.send('sync_room', payload: {'code': room!.code});
         }
         showIssueScreen(IssueCopy.fromReason(p?['reason'] as String?), AppScreen.home);
       case 'kicked':
         room = null;
+        _resetAnnouncementState();
         showNotice(p?['message'] as String? ?? 'Removed from room.');
         go(AppScreen.home);
       case 'error':
@@ -862,17 +918,24 @@ class AppController extends ChangeNotifier {
     switch (next.status) {
       case 'countdown':
         if (prevStatus != 'countdown') _lastCountdownTick = -1;
+        _resetAnnouncementState();
         if (screen != AppScreen.countdown) screen = AppScreen.countdown;
       case 'active':
         if (prevStatus != 'active') _lastFinalBeepSec = -1;
+        _resetAnnouncementState();
         if (screen != AppScreen.game && screen != AppScreen.connect) {
           screen = AppScreen.game;
         }
       case 'voting':
+        _resetAnnouncementState();
         if (screen != AppScreen.result) screen = AppScreen.result;
       case 'finished':
+        if (next.lastResult != null) {
+          _scheduleResultAnnouncement(next.lastResult!);
+        }
         if (screen != AppScreen.result) screen = AppScreen.result;
       case 'lobby':
+        _resetAnnouncementState();
         if (screen == AppScreen.countdown ||
             screen == AppScreen.game ||
             screen == AppScreen.result) {
