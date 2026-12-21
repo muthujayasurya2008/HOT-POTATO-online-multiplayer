@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import '../../core/config/app_config.dart';
 import '../../core/utils/formatters.dart';
 import '../../domain/models/app_prefs.dart';
+import '../../domain/models/challenge_models.dart';
 import '../../domain/models/game_mode.dart';
 import '../../domain/models/history_models.dart';
 import '../../domain/models/room_models.dart';
@@ -53,6 +54,8 @@ class AppController extends ChangeNotifier {
   ResultAnnouncementStage announcementStage = ResultAnnouncementStage.none;
   String? _announcedMatchId;
   String? _lastBlastedMatchId;
+  final Set<String> _playedTransferIds = <String>{};
+  ChallengeState? activeChallenge;
 
   UserProfile? user;
   String? _token;
@@ -210,6 +213,40 @@ class AppController extends ChangeNotifier {
       }
     });
     notifyListeners();
+  }
+
+  Future<void> submitChallengeAction(Map<String, dynamic> action) async {
+    final current = room;
+    final challenge = activeChallenge;
+    if (current == null || challenge == null || !challenge.isActive) return;
+    if (isConnected) {
+      _ws.send(
+        'challenge_action',
+        payload: {'code': current.code, 'action': action},
+      );
+      return;
+    }
+    try {
+      final res = await _api.submitChallengeAction(
+        code: current.code,
+        action: action,
+      );
+      if (res['challenge'] is Map<String, dynamic>) {
+        activeChallenge = ChallengeState.fromJson(
+          res['challenge'] as Map<String, dynamic>,
+        );
+        notifyListeners();
+      }
+    } on ApiException catch (e) {
+      showNotice(e.message);
+    }
+  }
+
+  void dismissChallenge() {
+    if (activeChallenge?.isFinished ?? false) {
+      activeChallenge = null;
+      notifyListeners();
+    }
   }
 
   void advanceAnnouncement() {
@@ -853,8 +890,12 @@ class AppController extends ChangeNotifier {
           serverClockOffsetMs = serverTime - DateTime.now().millisecondsSinceEpoch;
         }
         if (p?['room'] is Map<String, dynamic>) {
+          final rMap = p!['room'] as Map<String, dynamic>;
+          activeChallenge = rMap['challenge'] is Map<String, dynamic>
+              ? ChallengeState.fromJson(rMap['challenge'] as Map<String, dynamic>)
+              : null;
           _applyRoomState(
-            RoomState.fromJson(p!['room'] as Map<String, dynamic>),
+            RoomState.fromJson(rMap),
             autoNavigate: true,
           );
         }
@@ -864,8 +905,42 @@ class AppController extends ChangeNotifier {
         if (serverTime != null) {
           serverClockOffsetMs = serverTime - DateTime.now().millisecondsSinceEpoch;
         }
+      case AudioService.transferSuccessEvent:
+        // Never play transfer confirmation sound in Invisible Bomb mode.
+        if (room?.setup.mode == GameModeId.invisible ||
+            (room?.match?.secretMode ?? false)) {
+          break;
+        }
+        final transferId = p?['transferId'] as String?;
+        if (transferId != null && transferId.isNotEmpty) {
+          if (_playedTransferIds.contains(transferId)) break;
+          _playedTransferIds.add(transferId);
+          if (_playedTransferIds.length > 200) {
+            _playedTransferIds.remove(_playedTransferIds.first);
+          }
+          _audio.playTransferSuccess(soundEnabled: prefs.sound);
+        }
+      case 'challenge_state':
+      case 'challenge_result':
+        final rawChallenge = p?['challenge'];
+        if (rawChallenge is Map<String, dynamic>) {
+          final parsed = ChallengeState.fromJson(rawChallenge);
+          serverClockOffsetMs =
+              parsed.serverTime - DateTime.now().millisecondsSinceEpoch;
+          activeChallenge = parsed;
+        } else {
+          activeChallenge = null;
+        }
+        notifyListeners();
       case 'room_state':
         if (p != null) {
+          if (p['challenge'] is Map<String, dynamic>) {
+            activeChallenge = ChallengeState.fromJson(
+              p['challenge'] as Map<String, dynamic>,
+            );
+          } else if (p.containsKey('challenge') && p['challenge'] == null) {
+            activeChallenge = null;
+          }
           _applyRoomState(RoomState.fromJson(p), autoNavigate: true);
         }
       case 'match_result':
@@ -883,9 +958,13 @@ class AppController extends ChangeNotifier {
         }
       case 'room_closed':
         room = null;
+        activeChallenge = null;
+        _playedTransferIds.clear();
         _resetAnnouncementState();
         showIssueScreen(IssueCopy.fromReason(p?['reason'] as String?), AppScreen.home);
       case 'match_cancelled':
+        activeChallenge = null;
+        _playedTransferIds.clear();
         _resetAnnouncementState();
         if (room != null) {
           _ws.send('sync_room', payload: {'code': room!.code});
@@ -893,6 +972,8 @@ class AppController extends ChangeNotifier {
         showIssueScreen(IssueCopy.fromReason(p?['reason'] as String?), AppScreen.home);
       case 'kicked':
         room = null;
+        activeChallenge = null;
+        _playedTransferIds.clear();
         _resetAnnouncementState();
         showNotice(p?['message'] as String? ?? 'Removed from room.');
         go(AppScreen.home);
@@ -918,6 +999,8 @@ class AppController extends ChangeNotifier {
     switch (next.status) {
       case 'countdown':
         if (prevStatus != 'countdown') _lastCountdownTick = -1;
+        _playedTransferIds.clear();
+        activeChallenge = null;
         _resetAnnouncementState();
         if (screen != AppScreen.countdown) screen = AppScreen.countdown;
       case 'active':

@@ -19,6 +19,7 @@ import 'screens/room_created_screen.dart';
 import 'screens/settings_screen.dart';
 import 'screens/splash_screen.dart';
 import 'widgets/app_icons.dart';
+import 'widgets/double_bomb_challenge_overlay.dart';
 import 'widgets/result_announcements.dart';
 import 'widgets/ui_components.dart';
 
@@ -265,6 +266,19 @@ class AppShell extends StatelessWidget {
                     ),
                 ],
               ),
+
+              // Synchronized Double Bomb mini-game challenge overlay (when active)
+              if (ctrl.activeChallenge != null && ctrl.room != null)
+                Positioned.fill(
+                  child: DoubleBombChallengeOverlay(
+                    challenge: ctrl.activeChallenge!,
+                    players: ctrl.room!.players,
+                    viewerId: ctrl.user?.id ?? '',
+                    serverClockOffsetMs: ctrl.serverClockOffsetMs,
+                    onAction: ctrl.submitChallengeAction,
+                    onDismiss: ctrl.dismissChallenge,
+                  ),
+                ),
 
               // Full-screen post-explosion / post-voting announcements
               if (activeAnnouncement != ResultAnnouncementStage.none &&

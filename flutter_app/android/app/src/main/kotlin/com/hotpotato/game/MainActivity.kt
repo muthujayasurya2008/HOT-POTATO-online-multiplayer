@@ -69,6 +69,7 @@ class MainActivity : FlutterActivity() {
     private var beepSoundId = 0
     private var beepFinalSoundId = 0
     private var blastSoundId = 0
+    private var transferSuccessSoundId = 0
 
     private val bluetoothStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -212,6 +213,7 @@ class MainActivity : FlutterActivity() {
         beepSoundId = sp.load(this, R.raw.countdown_beep, 1)
         beepFinalSoundId = sp.load(this, R.raw.countdown_beep_final, 1)
         blastSoundId = sp.load(this, R.raw.bomb_blast, 1)
+        transferSuccessSoundId = sp.load(this, R.raw.bomb_transfer_success, 1)
         soundPool = sp
     }
 
@@ -258,6 +260,12 @@ class MainActivity : FlutterActivity() {
             "playBlast" -> {
                 if (blastSoundId != 0) {
                     soundPool?.play(blastSoundId, 1f, 1f, 2, 0, 1f)
+                }
+                result.success(true)
+            }
+            "playTransferSuccess" -> {
+                if (transferSuccessSoundId != 0) {
+                    soundPool?.play(transferSuccessSoundId, 1f, 1f, 2, 0, 1f)
                 }
                 result.success(true)
             }

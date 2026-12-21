@@ -262,4 +262,11 @@ class ApiClient {
     final data = await _request('POST', '/api/rooms/$code/vote/finalize');
     return RoomState.fromJson(data['room'] as Map<String, dynamic>);
   }
+
+  Future<Map<String, dynamic>> submitChallengeAction({
+    required String code,
+    required Map<String, dynamic> action,
+  }) {
+    return _request('POST', '/api/rooms/$code/challenge/action', body: action);
+  }
 }

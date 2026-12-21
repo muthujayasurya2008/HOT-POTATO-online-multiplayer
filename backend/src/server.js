@@ -74,7 +74,33 @@ export function createHotPotatoServer(options = {}) {
     }
   }
 
-  engine.setEventListener(({ room, type, targetUserId, reason }) => {
+  engine.setEventListener(({ room, type, targetUserId, reason, transferId, fromId, toId, slotIdx }) => {
+    if (type === 'BOMB_TRANSFER_SUCCESS' && transferId) {
+      // Send exclusively to sender & receiver with zero identity/holder leaks.
+      sendToUser(fromId, 'BOMB_TRANSFER_SUCCESS', {
+        transferId,
+        roomCode: room.code,
+        slotIdx,
+        role: 'sender',
+      });
+      sendToUser(toId, 'BOMB_TRANSFER_SUCCESS', {
+        transferId,
+        roomCode: room.code,
+        slotIdx,
+        role: 'receiver',
+      });
+      return;
+    }
+    if (type === 'challenge_state' || type === 'challenge_result') {
+      const challengePayload = engine.getChallengeState(room.code);
+      for (const p of room.players) {
+        sendToUser(p.id, type, {
+          roomCode: room.code,
+          challenge: challengePayload,
+        });
+      }
+      return;
+    }
     if (type === 'player_kicked' && targetUserId) {
       sendToUser(targetUserId, 'kicked', { code: room.code, message: 'The host removed you from the room.' });
       return;
@@ -355,6 +381,53 @@ export function createHotPotatoServer(options = {}) {
         return;
       }
 
+      // Double Bomb mini-game challenge endpoints (authoritative server validation).
+      const challengeStartMatch = pathname.match(/^\/api\/rooms\/([^/]+)\/challenge\/start$/);
+      if (req.method === 'POST' && challengeStartMatch) {
+        const { user } = await requireAuth(req);
+        const body = await readJsonBody(req);
+        engine.startDoubleBombChallenge(challengeStartMatch[1], user.id, {
+          playerIds: body.playerIds,
+          forcedType: body.forcedType ?? null,
+        });
+        sendJson(res, 200, { challenge: engine.getChallengeState(challengeStartMatch[1]) });
+        return;
+      }
+
+      const challengeActionMatch = pathname.match(/^\/api\/rooms\/([^/]+)\/challenge\/action$/);
+      if (req.method === 'POST' && challengeActionMatch) {
+        const { user } = await requireAuth(req);
+        const body = await readJsonBody(req);
+        const outcome = engine.submitChallengeAction(challengeActionMatch[1], user.id, body);
+        sendJson(res, 200, {
+          accepted: outcome.accepted,
+          finished: outcome.finished,
+          reason: outcome.reason,
+          challenge: engine.getChallengeState(challengeActionMatch[1]),
+        });
+        return;
+      }
+
+      const challengeGetMatch = pathname.match(/^\/api\/rooms\/([^/]+)\/challenge$/);
+      if (req.method === 'GET' && challengeGetMatch) {
+        const { user } = await requireAuth(req);
+        const code = normalizeRoomCode(challengeGetMatch[1]);
+        const room = engine.getRoom(code);
+        if (!room || !room.players.some((p) => p.id === user.id)) {
+          throw new AppError(403, 'NOT_IN_ROOM', 'Join the room first.');
+        }
+        sendJson(res, 200, { challenge: engine.getChallengeState(code) });
+        return;
+      }
+
+      const challengeClearMatch = pathname.match(/^\/api\/rooms\/([^/]+)\/challenge\/clear$/);
+      if (req.method === 'POST' && challengeClearMatch) {
+        const { user } = await requireAuth(req);
+        engine.clearChallenge(challengeClearMatch[1], user.id);
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+
       // Manual pass is disabled — transfers happen strictly via BLE proximity.
       const passMatch = pathname.match(/^\/api\/rooms\/([^/]+)\/pass$/);
       if (req.method === 'POST' && passMatch) {
@@ -500,6 +573,37 @@ export function createHotPotatoServer(options = {}) {
           }
           case 'finalize_vote': {
             engine.finalizeVoting(payload.code, freshUser.id);
+            sendWs(ws, 'ack', { requestId, ok: true });
+            break;
+          }
+          case 'challenge_start': {
+            engine.startDoubleBombChallenge(payload.code, freshUser.id, {
+              playerIds: payload.playerIds,
+              forcedType: payload.forcedType ?? null,
+            });
+            sendWs(ws, 'ack', { requestId, ok: true });
+            break;
+          }
+          case 'challenge_action': {
+            const outcome = engine.submitChallengeAction(payload.code, freshUser.id, payload.action ?? payload);
+            sendWs(ws, 'ack', {
+              requestId,
+              ok: true,
+              accepted: outcome.accepted,
+              finished: outcome.finished,
+              reason: outcome.reason,
+            });
+            break;
+          }
+          case 'challenge_sync': {
+            sendWs(ws, 'challenge_state', {
+              roomCode: normalizeRoomCode(payload.code),
+              challenge: engine.getChallengeState(payload.code),
+            });
+            break;
+          }
+          case 'challenge_clear': {
+            engine.clearChallenge(payload.code, freshUser.id);
             sendWs(ws, 'ack', { requestId, ok: true });
             break;
           }

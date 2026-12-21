@@ -1,6 +1,11 @@
 import { config, MODES, PRIVACY_OPTIONS } from './config.js';
 import { createId, generateHexTag, generateRoomCode, pickDistinctRandom, pickRandom } from './crypto.js';
 import { AppError } from './db.js';
+import {
+  applyChallengeAction,
+  createChallenge,
+  serializeChallenge,
+} from './doubleBombChallenge.js';
 
 export function minimumPlayersForMode(mode) {
   return mode === 'double' ? 3 : 2;
@@ -116,6 +121,8 @@ export class GameEngine {
       startsAt: null,
       match: null,
       voting: null,
+      challenge: null,
+      lastChallengeType: null,
       lastResult: null,
       processedActions: new Set(),
     };
@@ -368,6 +375,7 @@ export class GameEngine {
       room.status = 'lobby';
       room.match = null;
       room.voting = null;
+      room.challenge = null;
       room.startsAt = null;
       room.processedActions.clear();
       this.db.updateRoomStatus(room.code, 'lobby', now);
@@ -391,6 +399,7 @@ export class GameEngine {
     room.status = 'countdown';
     room.match = null;
     room.voting = null;
+    room.challenge = null;
     room.lastResult = null;
     room.processedActions.clear();
     room.startsAt = now + this.cfg.countdownMs;
@@ -515,13 +524,23 @@ export class GameEngine {
     this.#clearStreaksForTransfer(match, slotIdx, fromId, toId);
 
     if (room.setup.mode === 'invisible') {
-      // NEVER record public pass history in Invisible Bomb mode!
+      // NEVER record public pass history OR emit transfer confirmation sound in Invisible Bomb mode!
       match.secretReceivedAt = now;
-    } else {
-      match.passed = via === 'nfc'
-        ? { index: slotIdx, from: fromId, to: toId, at: now, via: 'nfc' }
-        : { index: slotIdx, from: fromId, to: toId, at: now };
+      return;
     }
+
+    match.passed = via === 'nfc'
+      ? { index: slotIdx, from: fromId, to: toId, at: now, via: 'nfc' }
+      : { index: slotIdx, from: fromId, to: toId, at: now };
+
+    // Dedicated transfer confirmation event (Classic & Double Bomb modes; sender + receiver only).
+    const transferId = createId('txf');
+    this.#emit(room, 'BOMB_TRANSFER_SUCCESS', {
+      transferId,
+      fromId,
+      toId,
+      slotIdx,
+    });
   }
 
   #tryInstantNfcTransfer(room, userA, userB, now) {
@@ -1164,8 +1183,73 @@ export class GameEngine {
       })),
       match: matchView,
       voting: votingView,
+      challenge: serializeChallenge(room.challenge, now),
       lastResult: room.status === 'finished' ? room.lastResult : null,
     };
+  }
+
+  startDoubleBombChallenge(
+    codeRaw,
+    requesterId,
+    { playerIds = null, forcedType = null, reactionDelayMs = null } = {},
+    now = Date.now(),
+  ) {
+    const room = this.#requireRoom(codeRaw);
+    if (room.setup.mode !== 'double') {
+      throw new AppError(400, 'NOT_DOUBLE_BOMB_MODE', 'Mini-game challenges are only available in Double Bomb mode.');
+    }
+    this.#requireHost(room, requesterId);
+
+    const competitors = Array.isArray(playerIds) && playerIds.length === 2
+      ? playerIds
+      : (room.match && room.match.holders.length === 2 && room.match.holders[0] !== room.match.holders[1]
+          ? [...room.match.holders]
+          : null);
+    if (!competitors || competitors.length !== 2 || competitors[0] === competitors[1]) {
+      throw new AppError(400, 'INVALID_CHALLENGE_PLAYERS', 'Select two distinct competing players for the challenge.');
+    }
+    for (const id of competitors) {
+      if (!room.players.some((p) => p.id === id)) {
+        throw new AppError(400, 'PLAYER_NOT_IN_ROOM', 'Both competing players must belong to the room.');
+      }
+    }
+
+    const challenge = createChallenge({
+      playerIds: competitors,
+      forcedType,
+      previousType: room.lastChallengeType,
+      now,
+      reactionDelayMs,
+    });
+    room.challenge = challenge;
+    room.lastChallengeType = challenge.type;
+    this.#emit(room, 'challenge_state');
+    return challenge;
+  }
+
+  submitChallengeAction(codeRaw, userId, action = {}, now = Date.now()) {
+    const room = this.#requireRoom(codeRaw);
+    if (!room.challenge) {
+      throw new AppError(409, 'CHALLENGE_NOT_ACTIVE', 'No active challenge right now.');
+    }
+    const outcome = applyChallengeAction(room.challenge, userId, action, now);
+    if (outcome.accepted) {
+      this.#emit(room, outcome.finished ? 'challenge_result' : 'challenge_state');
+    }
+    return outcome;
+  }
+
+  getChallengeState(codeRaw, now = Date.now()) {
+    const room = this.#requireRoom(codeRaw);
+    return serializeChallenge(room.challenge, now);
+  }
+
+  clearChallenge(codeRaw, hostId) {
+    const room = this.#requireRoom(codeRaw);
+    this.#requireHost(room, hostId);
+    room.challenge = null;
+    this.#emit(room, 'challenge_state');
+    return room;
   }
 
   #requireRoom(codeRaw) {
