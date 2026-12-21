@@ -220,7 +220,7 @@ describe('Double Bomb 4 Mini-Games & Universal BOMB_TRANSFER_SUCCESS', () => {
     assert.equal(challenge.winnerId, 'p2');
   });
 
-  it('BOMB_TRANSFER_SUCCESS fires ONLY in Classic & Double Bomb modes on success, and NEVER in Invisible mode', () => {
+  it('BOMB_TRANSFER_SUCCESS fires in ALL existing modes (Classic, Double Bomb, Invisible) on success only', () => {
     const users = [makeUser('p1', 'P1'), makeUser('p2', 'P2'), makeUser('p3', 'P3')];
 
     for (const mode of ['classic', 'double', 'invisible']) {
@@ -241,22 +241,20 @@ describe('Double Bomb 4 Mini-Games & Universal BOMB_TRANSFER_SUCCESS', () => {
       engine.reportProximity(room.code, 'p1', [{ tag: tagP3, rssi: -80 }], t0 + 200);
       assert.equal(events.filter((e) => e.type === 'BOMB_TRANSFER_SUCCESS').length, 0);
 
-      // Successful transfer emits 1 event in Classic/Double, and 0 events in Invisible mode!
-      const r = engine.reportProximity(room.code, 'p1', [{ tag: tagP3, source: 'nfc' }], t0 + 300);
+      // Successful BLE transfer emits 1 event in EVERY mode (delivered exclusively to sender + receiver).
+      engine.reportProximity(room.code, 'p1', [{ tag: tagP3, rssi: -40 }], t0 + 300);
+      const r = engine.reportProximity(room.code, 'p1', [{ tag: tagP3, rssi: -39 }], t0 + 400);
       assert.equal(r.transferred, true);
       const txEvents = events.filter((e) => e.type === 'BOMB_TRANSFER_SUCCESS');
-      if (mode === 'invisible') {
-        assert.equal(txEvents.length, 0, 'Invisible mode must NOT emit BOMB_TRANSFER_SUCCESS');
-        continue;
-      }
       assert.equal(txEvents.length, 1, `Expected 1 BOMB_TRANSFER_SUCCESS in ${mode} mode`);
       assert.equal(txEvents[0].fromId, 'p1');
       assert.equal(txEvents[0].toId, 'p3');
       assert.ok(typeof txEvents[0].transferId === 'string' && txEvents[0].transferId.length > 4);
 
-      // Conflicting tap during cooldown fails -> NO extra BOMB_TRANSFER_SUCCESS event.
+      // Conflicting BLE proximity during cooldown fails -> NO extra BOMB_TRANSFER_SUCCESS event.
       const tagP1 = m.bleTagByUser.get('p1');
-      const blocked = engine.reportProximity(room.code, 'p3', [{ tag: tagP1, source: 'nfc' }], t0 + 350);
+      engine.reportProximity(room.code, 'p3', [{ tag: tagP1, rssi: -40 }], t0 + 450);
+      const blocked = engine.reportProximity(room.code, 'p3', [{ tag: tagP1, rssi: -40 }], t0 + 500);
       assert.equal(blocked.transferred, false);
       assert.equal(events.filter((e) => e.type === 'BOMB_TRANSFER_SUCCESS').length, 1);
     }

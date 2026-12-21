@@ -267,6 +267,16 @@ export function createHotPotatoServer(options = {}) {
         return;
       }
 
+      // Join room via signed QR invitation link
+      if (req.method === 'POST' && pathname === '/api/rooms/join-invite') {
+        const { user } = await requireAuth(req);
+        const body = await readJsonBody(req);
+        const appVersion = req.headers['x-app-version'] ?? cfg.appVersion;
+        const room = engine.validateAndJoinByInvite(body, user, { appVersion: String(appVersion) });
+        sendJson(res, 200, { room: engine.serializeForPlayer(room, user.id) });
+        return;
+      }
+
       // Join room
       const joinMatch = pathname.match(/^\/api\/rooms\/([^/]+)\/join$/);
       if (req.method === 'POST' && joinMatch) {
@@ -349,17 +359,21 @@ export function createHotPotatoServer(options = {}) {
         return;
       }
 
-      // BLE proximity scan report (authoritative auto-transfer engine).
+      // BLE proximity scan report (authoritative auto-transfer & battle trigger engine).
       const proxMatch = pathname.match(/^\/api\/rooms\/([^/]+)\/proximity$/);
       if (req.method === 'POST' && proxMatch) {
         const { user } = await requireAuth(req);
         const body = await readJsonBody(req);
-        const { room, transferred } = engine.reportProximity(
+        const { room, transferred, battleTriggered } = engine.reportProximity(
           proxMatch[1],
           user.id,
           body.readings ?? [],
         );
-        sendJson(res, 200, { transferred, room: engine.serializeForPlayer(room, user.id) });
+        sendJson(res, 200, {
+          transferred,
+          battleTriggered: Boolean(battleTriggered),
+          room: engine.serializeForPlayer(room, user.id),
+        });
         return;
       }
 
@@ -545,6 +559,13 @@ export function createHotPotatoServer(options = {}) {
             sendWs(ws, 'ack', { requestId, ok: true, code: room.code });
             break;
           }
+          case 'join_invite': {
+            const room = engine.validateAndJoinByInvite(payload, freshUser, {
+              appVersion: payload.appVersion ?? cfg.appVersion,
+            });
+            sendWs(ws, 'ack', { requestId, ok: true, code: room.code });
+            break;
+          }
           case 'update_settings': {
             engine.updateSetup(payload.code, freshUser.id, payload.setup ?? payload);
             sendWs(ws, 'ack', { requestId, ok: true });
@@ -556,13 +577,18 @@ export function createHotPotatoServer(options = {}) {
             break;
           }
           case 'proximity_report': {
-            const { transferred } = engine.reportProximity(
+            const { transferred, battleTriggered } = engine.reportProximity(
               payload.code,
               freshUser.id,
               payload.readings ?? [],
             );
             if (requestId) {
-              sendWs(ws, 'ack', { requestId, ok: true, transferred });
+              sendWs(ws, 'ack', {
+                requestId,
+                ok: true,
+                transferred,
+                battleTriggered: Boolean(battleTriggered),
+              });
             }
             break;
           }

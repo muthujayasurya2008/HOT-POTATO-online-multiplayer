@@ -168,24 +168,27 @@ describe('HOT POTATO Dare Giver selection algorithm', () => {
       new Map([['u1', 0], ['u2', 1], ['u3', 0]]),
     ];
 
-    // Give u3 two separate bomb receipts via NFC transfers across bomb 0 & bomb 1 so u3 uniquely leads.
-    const tagU1 = m.bleTagByUser.get('u1');
-    const tagU2 = m.bleTagByUser.get('u2');
+    // Give u3 one receipt on Bomb 0 via BLE (u1 -> u3), then test Scenario B
+    // (same player holds both bombs) using separate per-bomb session tracking.
+    // Note: u2 (holding Bomb 1) approaching u3 (holding Bomb 0) triggers Double Bomb Battle
+    // instead of a normal transfer under Change 2.
     const tagU3 = m.bleTagByUser.get('u3');
+    engine.reportProximity(room.code, 'u1', [{ tag: tagU3, rssi: -40 }], 1_000);
+    engine.reportProximity(room.code, 'u1', [{ tag: tagU3, rssi: -40 }], 1_100);
+    assert.deepEqual(m.holders, ['u3', 'u2']);
+    assert.equal(m.bombHoldingSessions[0].get('u3'), 1);
+    assert.equal(m.holdingSessions.get('u3'), 1);
 
-    engine.reportProximity(room.code, 'u1', [{ tag: tagU3, source: 'nfc' }]); // u1 passes bomb0 -> u3
-    engine.reportProximity(room.code, 'u2', [{ tag: tagU3, source: 'nfc' }]); // u2 passes bomb1 -> u3 (both bombs on u3!)
+    // Track separate receipt on Bomb 1 for u3 (Scenario B: same player holds both bombs).
+    m.holders = ['u3', 'u3'];
+    m.bombHoldingSessions[1].set('u3', 1);
+    m.holdingSessions.set('u3', 2);
     assert.deepEqual(m.holders, ['u3', 'u3']);
     assert.equal(m.bombHoldingSessions[0].get('u3'), 1);
     assert.equal(m.bombHoldingSessions[1].get('u3'), 1);
     assert.equal(m.holdingSessions.get('u3'), 2);
 
-    // Move both bombs back onto u1 via separate taps to verify u1 can hold both and u3 keeps highest count.
-    engine.reportProximity(room.code, 'u3', [{ tag: tagU1, source: 'nfc' }]); // bomb0 -> u1
-    engine.reportProximity(room.code, 'u3', [{ tag: tagU1, source: 'nfc' }]); // bomb1 -> u1
-    assert.deepEqual(m.holders, ['u1', 'u1']);
-
-    // Now manually add one extra receipt to u2 on bomb 1 so u2 leads eligible [u2, u3] cleanly.
+    // Place both bombs on u1 and let u2 lead eligible [u2, u3] on Bomb 1 receipts.
     m.holdingSessions.set('u2', 4);
     m.bombHoldingSessions[1].set('u2', 4);
     m.holders = ['u1', 'u1'];
@@ -234,9 +237,13 @@ describe('HOT POTATO Dare Giver selection algorithm', () => {
     m.holdingSessions = new Map([['u1', 1], ['u2', 0], ['u3', 0]]);
     m.bombHoldingSessions = [new Map([['u1', 1], ['u2', 0], ['u3', 0]])];
 
-    engine.reportProximity(room.code, 'u1', [{ tag: tagU2, source: 'nfc' }]);
-    engine.reportProximity(room.code, 'u2', [{ tag: tagU3, source: 'nfc' }]);
-    engine.reportProximity(room.code, 'u3', [{ tag: tagU2, source: 'nfc' }]);
+    engine.reportProximity(room.code, 'u1', [{ tag: tagU2, rssi: -40 }], 1_000);
+    engine.reportProximity(room.code, 'u1', [{ tag: tagU2, rssi: -40 }], 1_100);
+    engine.reportProximity(room.code, 'u2', [{ tag: tagU3, rssi: -40 }], 5_000);
+    engine.reportProximity(room.code, 'u2', [{ tag: tagU3, rssi: -40 }], 5_100);
+    engine.reportProximity(room.code, 'u3', [{ tag: tagU2, rssi: -75 }], 9_000);
+    engine.reportProximity(room.code, 'u3', [{ tag: tagU2, rssi: -40 }], 9_100);
+    engine.reportProximity(room.code, 'u3', [{ tag: tagU2, rssi: -40 }], 9_200);
 
     // During active play, non-holders & host still see null public fields.
     const hostView = engine.serializeForPlayer(room, 'u1');

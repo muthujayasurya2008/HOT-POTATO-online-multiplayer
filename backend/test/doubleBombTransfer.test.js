@@ -29,10 +29,11 @@ describe('Double Bomb one-way transfer with independent per-bomb cooldown', () =
     engine = new GameEngine(db, {
       countdownMs: 50,
       countdownGoDelayMs: 0,
-      proximityRssiThreshold: -45,
+      proximityRssiThreshold: -55,
+      proximityHysteresisDb: 8,
       proximityCooldownMs: COOLDOWN_MS,
       proximityConsecutiveHits: 2,
-      proximityReportMaxAgeMs: 2000,
+      proximityReportMaxAgeMs: 1500,
     });
     for (const u of ['a', 'b', 'c', 'd']) {
       db.db.prepare(
@@ -46,7 +47,7 @@ describe('Double Bomb one-way transfer with independent per-bomb cooldown', () =
     db.close();
   });
 
-  it('1-4. Player A taps Player B holding Bomb 2: one-way transfer, B holds both, A holds none, Bomb 2 never swaps', () => {
+  it('1-2. Situation B: Two different bomb holders approaching trigger Double Bomb Battle (NO normal transfer, bombs locked)', () => {
     const users = [makeUser('a', 'A'), makeUser('b', 'B'), makeUser('c', 'C')];
     const t0 = 1_000_000;
     const room = setupDoubleRoom(engine, users, t0);
@@ -55,76 +56,97 @@ describe('Double Bomb one-way transfer with independent per-bomb cooldown', () =
 
     // Force A holds Bomb 1 (slot 0), B holds Bomb 2 (slot 1).
     m.holders = ['a', 'b'];
-    const tagB = m.bleTagByUser.get('b');
     const tagA = m.bleTagByUser.get('a');
+    const tagB = m.bleTagByUser.get('b');
+    const tagC = m.bleTagByUser.get('c');
 
-    // A taps B first.
-    const r1 = engine.reportProximity(room.code, 'a', [{ tag: tagB, source: 'nfc' }], t0 + 200);
-    assert.equal(r1.transferred, true);
-    assert.deepEqual(m.holders, ['b', 'b']); // B holds both bombs; A holds none!
-    assert.equal(m.deadline, deadlineBefore); // Explosion timer untouched!
+    // First hit starts battle streak without transferring or starting battle yet.
+    const r1 = engine.reportProximity(room.code, 'a', [{ tag: tagB, rssi: -45 }], t0 + 200);
+    assert.equal(r1.transferred, false);
+    assert.equal(r1.battleTriggered, false);
+    assert.deepEqual(m.holders, ['a', 'b']);
 
-    // Conflicting reverse tap from B -> A right after must NOT swap or reverse Bomb 2.
-    const r2 = engine.reportProximity(room.code, 'b', [{ tag: tagA, source: 'nfc' }], t0 + 220);
+    // Second consecutive hit triggers Double Bomb Battle instead of normal bomb transfer!
+    const r2 = engine.reportProximity(room.code, 'b', [{ tag: tagA, rssi: -44 }], t0 + 300);
     assert.equal(r2.transferred, false);
-    assert.deepEqual(m.holders, ['b', 'b']);
+    assert.equal(r2.battleTriggered, true);
+    assert.deepEqual(m.holders, ['a', 'b']); // Ownership unchanged!
+    assert.ok(room.challenge && room.challenge.status === 'active');
+    assert.deepEqual(room.challenge.playerIds, ['a', 'b']);
     assert.equal(m.deadline, deadlineBefore);
+
+    // Repeated BLE events during active battle must NOT transfer bombs or create duplicate battles.
+    const battleId = room.challenge.id;
+    engine.reportProximity(room.code, 'a', [{ tag: tagB, rssi: -40 }, { tag: tagC, rssi: -40 }], t0 + 350);
+    const r3 = engine.reportProximity(room.code, 'a', [{ tag: tagB, rssi: -40 }, { tag: tagC, rssi: -40 }], t0 + 400);
+    assert.equal(r3.transferred, false);
+    assert.equal(r3.battleTriggered, false);
+    assert.equal(room.challenge.id, battleId);
+    assert.deepEqual(m.holders, ['a', 'b']);
   });
 
-  it('5. Cooldown prevents immediate retransmission of transferred Bomb 1 to ANY player', () => {
+  it('3. NFC reports are ignored — transfer is strictly BLE-only automatic', () => {
+    const users = [makeUser('a', 'A'), makeUser('b', 'B'), makeUser('c', 'C')];
+    const t0 = 1_500_000;
+    const room = setupDoubleRoom(engine, users, t0);
+    const m = room.match;
+    m.holders = ['a', 'c'];
+    const tagB = m.bleTagByUser.get('b');
+
+    const r = engine.reportProximity(room.code, 'a', [{ tag: tagB, source: 'nfc' }], t0 + 200);
+    assert.equal(r.transferred, false);
+    assert.equal(r.battleTriggered, false);
+    assert.deepEqual(m.holders, ['a', 'c']);
+  });
+
+  it('4. Situation A & Cooldown: One-way BLE transfer blocks immediate retransmission of Bomb 1 to ANY player', () => {
     const users = [makeUser('a', 'A'), makeUser('b', 'B'), makeUser('c', 'C'), makeUser('d', 'D')];
     const t0 = 2_000_000;
     const room = setupDoubleRoom(engine, users, t0);
     const m = room.match;
-    m.holders = ['a', 'c']; // Bomb 1 on A, Bomb 2 on C; D holds no bomb.
+    m.holders = ['a', 'c']; // Bomb 1 on A, Bomb 2 on C; B and D hold no bomb.
     const tagB = m.bleTagByUser.get('b');
     const tagD = m.bleTagByUser.get('d');
 
-    // A transfers Bomb 1 -> B at t0 + 200.
-    const r1 = engine.reportProximity(room.code, 'a', [{ tag: tagB, source: 'nfc' }], t0 + 200);
+    // A approaches B via BLE (2 hits) -> Bomb 1 transfers A -> B.
+    engine.reportProximity(room.code, 'a', [{ tag: tagB, rssi: -45 }], t0 + 200);
+    const r1 = engine.reportProximity(room.code, 'a', [{ tag: tagB, rssi: -44 }], t0 + 300);
     assert.equal(r1.transferred, true);
     assert.deepEqual(m.holders, ['b', 'c']);
 
-    // B immediately tries to retransmit Bomb 1 to free player D (NOT A!) via NFC during cooldown -> BLOCKED!
-    const r2 = engine.reportProximity(room.code, 'b', [{ tag: tagD, source: 'nfc' }], t0 + 500);
+    // B immediately approaches free player D during Bomb 1 cooldown -> BLOCKED!
+    engine.reportProximity(room.code, 'b', [{ tag: tagD, rssi: -40 }], t0 + 500);
+    const r2 = engine.reportProximity(room.code, 'b', [{ tag: tagD, rssi: -39 }], t0 + 600);
     assert.equal(r2.transferred, false);
-    assert.deepEqual(m.holders, ['b', 'c']);
-
-    // Same block applies to BLE readings of Bomb 1 to free player D during cooldown.
-    engine.reportProximity(room.code, 'b', [{ tag: tagD, rssi: -40 }], t0 + 600);
-    const r3 = engine.reportProximity(room.code, 'b', [{ tag: tagD, rssi: -39 }], t0 + 700);
-    assert.equal(r3.transferred, false);
     assert.deepEqual(m.holders, ['b', 'c']);
   });
 
-  it('6. Other eligible bomb transfer (Bomb 2) continues working independently during Bomb 1 cooldown', () => {
+  it('5. Situation C: One player holding both bombs transfers one eligible bomb at a time with independent cooldown', () => {
     const users = [makeUser('a', 'A'), makeUser('b', 'B'), makeUser('c', 'C'), makeUser('d', 'D')];
     const t0 = 3_000_000;
     const room = setupDoubleRoom(engine, users, t0);
     const m = room.match;
-    m.holders = ['a', 'b'];
-    const tagB = m.bleTagByUser.get('b');
+    m.holders = ['b', 'b']; // Player B already holds both bombs.
     const tagC = m.bleTagByUser.get('c');
+    const tagD = m.bleTagByUser.get('d');
     const deadlineBefore = m.deadline;
 
-    // A taps B -> Bomb 1 transfers A -> B (now holders = [B, B], Bomb 1 on cooldown, Bomb 2 still ready!).
-    const r1 = engine.reportProximity(room.code, 'a', [{ tag: tagB, source: 'nfc' }], t0 + 200);
+    // B approaches C -> Bomb 0 transfers B -> C (one-way, B keeps Bomb 1).
+    engine.reportProximity(room.code, 'b', [{ tag: tagC, rssi: -42 }], t0 + 200);
+    const r1 = engine.reportProximity(room.code, 'b', [{ tag: tagC, rssi: -40 }], t0 + 300);
     assert.equal(r1.transferred, true);
-    assert.deepEqual(m.holders, ['b', 'b']);
-    assert.equal(engine.serializeForPlayer(room, 'b', t0 + 250).match.ble.cooldownUntil, null);
-
-    // During Bomb 1's cooldown, B taps C -> Bomb 1 stays on B, eligible Bomb 2 transfers B -> C!
-    const r2 = engine.reportProximity(room.code, 'b', [{ tag: tagC, source: 'nfc' }], t0 + 400);
-    assert.equal(r2.transferred, true);
-    assert.deepEqual(m.holders, ['b', 'c']);
+    assert.deepEqual(m.holders, ['c', 'b']);
     assert.equal(m.deadline, deadlineBefore);
 
-    // Now B only holds Bomb 1 (still on cooldown), so B's cooldownUntil is active.
-    const viewB = engine.serializeForPlayer(room, 'b', t0 + 450);
-    assert.ok(viewB.match.ble.cooldownUntil > t0 + 450);
+    // During Bomb 0's cooldown, B's eligible Bomb 1 still transfers to free player D!
+    engine.reportProximity(room.code, 'b', [{ tag: tagD, rssi: -42 }], t0 + 400);
+    const r2 = engine.reportProximity(room.code, 'b', [{ tag: tagD, rssi: -41 }], t0 + 500);
+    assert.equal(r2.transferred, true);
+    assert.deepEqual(m.holders, ['c', 'd']);
+    assert.equal(m.deadline, deadlineBefore);
   });
 
-  it('7. Transferred bomb becomes eligible for transfer again once cooldown expires', () => {
+  it('6. Transferred bomb becomes eligible again after cooldown expiry AND separation', () => {
     const users = [makeUser('a', 'A'), makeUser('b', 'B'), makeUser('c', 'C')];
     const t0 = 4_000_000;
     const room = setupDoubleRoom(engine, users, t0);
@@ -134,29 +156,31 @@ describe('Double Bomb one-way transfer with independent per-bomb cooldown', () =
     const tagA = m.bleTagByUser.get('a');
     const deadlineBefore = m.deadline;
 
-    // A transfers Bomb 1 -> B at t0 + 200 (cooldown expires at t0 + 3200).
+    // A transfers Bomb 1 -> B at t0 + 300 (cooldown expires at t0 + 3300).
+    engine.reportProximity(room.code, 'a', [{ tag: tagB, rssi: -44 }], t0 + 200);
     assert.equal(
-      engine.reportProximity(room.code, 'a', [{ tag: tagB, source: 'nfc' }], t0 + 200).transferred,
+      engine.reportProximity(room.code, 'a', [{ tag: tagB, rssi: -44 }], t0 + 300).transferred,
       true,
     );
     assert.deepEqual(m.holders, ['b', 'c']);
 
-    // Just before cooldown expires -> blocked.
-    assert.equal(
-      engine.reportProximity(room.code, 'b', [{ tag: tagA, source: 'nfc' }], t0 + 200 + COOLDOWN_MS - 1).transferred,
-      false,
-    );
+    // Staying close after cooldown must NOT repeat transfer until devices separate.
+    engine.reportProximity(room.code, 'b', [{ tag: tagA, rssi: -44 }], t0 + 300 + COOLDOWN_MS + 100);
+    const stillClose = engine.reportProximity(room.code, 'b', [{ tag: tagA, rssi: -44 }], t0 + 300 + COOLDOWN_MS + 200);
+    assert.equal(stillClose.transferred, false);
 
-    // At exact expiry -> allowed again!
-    assert.equal(
-      engine.reportProximity(room.code, 'b', [{ tag: tagA, source: 'nfc' }], t0 + 200 + COOLDOWN_MS).transferred,
-      true,
-    );
+    // Separate below exit threshold (-55 - 8 = -63 dBm) to release encounter.
+    engine.reportProximity(room.code, 'b', [{ tag: tagA, rssi: -75 }], t0 + 300 + COOLDOWN_MS + 300);
+
+    // Re-approach after separation -> transfer allowed again!
+    engine.reportProximity(room.code, 'b', [{ tag: tagA, rssi: -44 }], t0 + 300 + COOLDOWN_MS + 400);
+    const reTransfer = engine.reportProximity(room.code, 'b', [{ tag: tagA, rssi: -43 }], t0 + 300 + COOLDOWN_MS + 500);
+    assert.equal(reTransfer.transferred, true);
     assert.deepEqual(m.holders, ['a', 'c']);
     assert.equal(m.deadline, deadlineBefore);
   });
 
-  it('8 & 9. Simultaneous NFC/BLE requests obey first-tap priority without duplication/reversal and keep all players consistent', () => {
+  it('7. Consistent ownership across all clients after simultaneous BLE reports in Situation B', () => {
     const users = [makeUser('a', 'A'), makeUser('b', 'B'), makeUser('c', 'C')];
     const t0 = 5_000_000;
     const room = setupDoubleRoom(engine, users, t0);
@@ -165,50 +189,17 @@ describe('Double Bomb one-way transfer with independent per-bomb cooldown', () =
     const tagA = m.bleTagByUser.get('a');
     const tagB = m.bleTagByUser.get('b');
 
-    // Duplicate NFC readings in the same batch + simultaneous reverse tap from B.
-    const rBatch = engine.reportProximity(
-      room.code,
-      'a',
-      [
-        { tag: tagB, source: 'nfc' },
-        { tag: tagB, source: 'nfc' },
-      ],
-      t0 + 200,
-    );
-    const rReverse = engine.reportProximity(
-      room.code,
-      'b',
-      [{ tag: tagA, source: 'nfc' }],
-      t0 + 200,
-    );
+    // Simultaneous BLE readings between A and B trigger ONE battle and zero transfers.
+    engine.reportProximity(room.code, 'a', [{ tag: tagB, rssi: -40 }], t0 + 200);
+    const res = engine.reportProximity(room.code, 'b', [{ tag: tagA, rssi: -40 }], t0 + 210);
+    assert.equal(res.battleTriggered, true);
+    assert.equal(res.transferred, false);
+    assert.deepEqual(m.holders, ['a', 'b']);
 
-    // BLE simultaneous strong readings right after.
-    engine.reportProximity(room.code, 'a', [{ tag: tagB, rssi: -38 }], t0 + 210);
-    engine.reportProximity(room.code, 'b', [{ tag: tagA, rssi: -38 }], t0 + 210);
-    const rBle = engine.reportProximity(room.code, 'b', [{ tag: tagA, rssi: -38 }], t0 + 220);
-
-    assert.equal(rBatch.transferred, true);
-    assert.equal(rReverse.transferred, false);
-    assert.equal(rBle.transferred, false);
-    assert.deepEqual(m.holders, ['b', 'b']);
-
-    // Every connected player sees identical bomb ownership.
     for (const u of users) {
       const view = engine.serializeForPlayer(room, u.id, t0 + 250);
-      assert.deepEqual(view.match.holders, ['b', 'b']);
+      assert.deepEqual(view.match.holders, ['a', 'b']);
+      assert.equal(view.challenge.status, 'active');
     }
-    assert.equal(engine.serializeForPlayer(room, 'a', t0 + 250).match.youHoldBomb, false);
-    assert.equal(engine.serializeForPlayer(room, 'b', t0 + 250).match.youHoldBomb, true);
-    assert.equal(engine.serializeForPlayer(room, 'c', t0 + 250).match.youHoldBomb, false);
-
-    // Also verify simultaneous BLE-only collision: A holds 0, B holds 1, both hit threshold together.
-    const room2 = setupDoubleRoom(engine, users, t0 + 10_000);
-    const m2 = room2.match;
-    m2.holders = ['a', 'b'];
-    const tagA2 = m2.bleTagByUser.get('a');
-    const tagB2 = m2.bleTagByUser.get('b');
-    engine.reportProximity(room2.code, 'a', [{ tag: tagB2, rssi: -40 }], t0 + 10_200);
-    engine.reportProximity(room2.code, 'b', [{ tag: tagA2, rssi: -40 }], t0 + 10_210);
-    assert.deepEqual(m2.holders, ['b', 'b']); // One-way only — NO swap!
   });
 });

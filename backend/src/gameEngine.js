@@ -1,5 +1,13 @@
 import { config, MODES, PRIVACY_OPTIONS } from './config.js';
-import { createId, generateHexTag, generateRoomCode, pickDistinctRandom, pickRandom } from './crypto.js';
+import {
+  createId,
+  generateHexTag,
+  generateRoomCode,
+  pickDistinctRandom,
+  pickRandom,
+  signRoomInvite,
+  verifyRoomInvite,
+} from './crypto.js';
 import { AppError } from './db.js';
 import {
   applyChallengeAction,
@@ -59,6 +67,7 @@ export class GameEngine {
     this.userRoom = new Map();
     /** @type {((event: object) => void) | null} */
     this.onEvent = null;
+    this.inviteSecret = this.cfg.inviteSecret || generateHexTag(32);
   }
 
   setEventListener(fn) {
@@ -100,6 +109,7 @@ export class GameEngine {
     const code = this.#uniqueRoomCode();
     const room = {
       code,
+      inviteNonce: generateHexTag(6),
       hostUserId: user.id,
       setup,
       maxPlayers,
@@ -429,36 +439,111 @@ export class GameEngine {
    *   and consecutive hit filtering so merely standing nearby does NOT transfer.
    * - In Invisible Bomb mode, transfers happen silently with zero public leak.
    */
+  #buildInvite(room, now = Date.now()) {
+    if (!room || !room.inviteNonce) return null;
+    if (room.status !== 'lobby' && room.status !== 'finished') return null;
+    if (room.expiresAt <= now) return null;
+    const sig = signRoomInvite(room.code, room.inviteNonce, this.inviteSecret);
+    const params = new URLSearchParams({
+      code: room.code,
+      v: '1',
+      n: room.inviteNonce,
+      s: sig,
+    });
+    return {
+      code: room.code,
+      nonce: room.inviteNonce,
+      sig,
+      url: `hotpotato://join?${params.toString()}`,
+    };
+  }
+
+  /**
+   * Validates a signed QR room invitation (URI or structured fields) and joins
+   * using the exact same authoritative `joinRoom` flow.
+   */
+  validateAndJoinByInvite(input = {}, user, { appVersion = this.cfg.appVersion, now = Date.now() } = {}) {
+    let code = input.code ?? '';
+    let nonce = input.nonce ?? '';
+    let sig = input.sig ?? '';
+    let inviteVersion = input.v ?? input.inviteVersion ?? '1';
+
+    if (typeof input.invite === 'string' && input.invite.trim()) {
+      const raw = input.invite.trim();
+      try {
+        const parsed = new URL(raw);
+        if (parsed.protocol !== 'hotpotato:' || parsed.hostname !== 'join') {
+          throw new AppError(400, 'INVALID_INVITE', 'This QR code is not a valid HOT POTATO room invite.');
+        }
+        code = parsed.searchParams.get('code') ?? '';
+        inviteVersion = parsed.searchParams.get('v') ?? '1';
+        nonce = parsed.searchParams.get('n') ?? '';
+        sig = parsed.searchParams.get('s') ?? '';
+      } catch (err) {
+        if (err instanceof AppError) throw err;
+        throw new AppError(400, 'INVALID_INVITE', 'Could not read this QR room invitation.');
+      }
+    }
+
+    if (String(inviteVersion) !== '1') {
+      throw new AppError(400, 'INVALID_INVITE', 'Unsupported room QR invitation version.');
+    }
+    const cleanCode = normalizeRoomCode(code);
+    if (cleanCode.length !== 6 || !nonce || !sig) {
+      throw new AppError(400, 'INVALID_INVITE', 'This QR code is incomplete or invalid.');
+    }
+
+    const room = this.rooms.get(cleanCode);
+    if (!room) {
+      const archived = this.db.getRoomRecord(cleanCode);
+      if (archived) {
+        if (archived.status === 'closed') {
+          throw new AppError(410, 'ROOM_CLOSED', 'This room is no longer accepting players. Ask for a new QR code.');
+        }
+        if (archived.expires_at <= now) {
+          throw new AppError(410, 'ROOM_EXPIRED', 'This QR invitation has expired. Ask the host for a fresh code.');
+        }
+      }
+      throw new AppError(404, 'ROOM_NOT_FOUND', 'Room not found. The QR code may be outdated.');
+    }
+    if (room.status === 'closed') {
+      throw new AppError(410, 'ROOM_CLOSED', 'This room is closed and no longer accepting players.');
+    }
+    if (room.expiresAt <= now) {
+      room.status = 'closed';
+      this.db.updateRoomStatus(room.code, 'closed', now);
+      throw new AppError(410, 'ROOM_EXPIRED', 'This QR invitation has expired. Ask the host for a fresh code.');
+    }
+    if (room.inviteNonce !== String(nonce) || !verifyRoomInvite(cleanCode, String(nonce), String(sig), this.inviteSecret)) {
+      throw new AppError(403, 'INVALID_INVITE_SIGNATURE', 'Invalid or tampered room QR invitation.');
+    }
+
+    return this.joinRoom(cleanCode, user, { appVersion, now });
+  }
+
   reportProximity(codeRaw, reporterUserId, readings = [], now = Date.now()) {
     const room = this.#requireRoom(codeRaw);
     if (room.status !== 'active' || !room.match) {
-      return { transferred: false, room };
+      return { transferred: false, battleTriggered: false, room };
     }
     const match = room.match;
     if (now >= match.deadline) {
-      return { transferred: false, room };
+      return { transferred: false, battleTriggered: false, room };
     }
     const reporter = room.players.find((p) => p.id === reporterUserId);
     if (!reporter || !reporter.connected) {
-      return { transferred: false, room };
+      return { transferred: false, battleTriggered: false, room };
     }
 
     const safeReadings = Array.isArray(readings) ? readings.slice(0, 64) : [];
-    let nfcTransferred = false;
 
     for (const item of safeReadings) {
       const tag = typeof item?.tag === 'string' ? item.tag.toLowerCase() : '';
       const source = item?.source === 'nfc' ? 'nfc' : 'ble';
-      if (!tag) continue;
+      // Change 1: BLE-only automatic proximity transfer (NFC disabled).
+      if (!tag || source !== 'ble') continue;
       const targetUserId = match.userByBleTag.get(tag);
       if (!targetUserId || targetUserId === reporterUserId) continue;
-
-      if (source === 'nfc') {
-        if (this.#tryInstantNfcTransfer(room, reporterUserId, targetUserId, now)) {
-          nfcTransferred = true;
-        }
-        continue;
-      }
 
       const rssi = Number(item?.rssi);
       if (!Number.isFinite(rssi) || rssi < -127 || rssi > 20) continue;
@@ -473,12 +558,11 @@ export class GameEngine {
       }
     }
 
-    const bleTransferred = this.#evaluateProximityTransfers(room, now);
-    const transferred = nfcTransferred || bleTransferred;
+    const { transferred, battleTriggered } = this.#evaluateProximityTransfers(room, now);
     if (transferred) {
       this.#emit(room, 'match_updated');
     }
-    return { transferred, room };
+    return { transferred, battleTriggered, room };
   }
 
   #pairKey(userA, userB) {
@@ -519,21 +603,25 @@ export class GameEngine {
     // cannot bounce another bomb back during this transfer's cooldown window.
     match.pairCooldowns.set(this.#pairKey(fromId, toId), cooldownUntil);
 
+    // Mark encounter active so staying close does NOT trigger repeated transfers
+    // until both phones physically separate below threshold - hysteresisDb.
+    match.activeEncounters.add(this.#pairKey(fromId, toId));
+
     match.sightings.delete(`${fromId}->${toId}`);
     match.sightings.delete(`${toId}->${fromId}`);
     this.#clearStreaksForTransfer(match, slotIdx, fromId, toId);
 
     if (room.setup.mode === 'invisible') {
-      // NEVER record public pass history OR emit transfer confirmation sound in Invisible Bomb mode!
+      // NEVER record public pass history in Invisible Bomb mode.
       match.secretReceivedAt = now;
-      return;
+    } else {
+      match.passed = via === 'nfc'
+        ? { index: slotIdx, from: fromId, to: toId, at: now, via: 'nfc' }
+        : { index: slotIdx, from: fromId, to: toId, at: now };
     }
 
-    match.passed = via === 'nfc'
-      ? { index: slotIdx, from: fromId, to: toId, at: now, via: 'nfc' }
-      : { index: slotIdx, from: fromId, to: toId, at: now };
-
-    // Dedicated transfer confirmation event (Classic & Double Bomb modes; sender + receiver only).
+    // Change 4: Universal transfer confirmation sound in ALL existing modes
+    // (delivered exclusively to sender + receiver sockets — zero third-party leak).
     const transferId = createId('txf');
     this.#emit(room, 'BOMB_TRANSFER_SUCCESS', {
       transferId,
@@ -602,18 +690,113 @@ export class GameEngine {
     return Math.max(freshAb, freshBa);
   }
 
+  #pruneSeparatedEncounters(match, now) {
+    const exitThreshold = this.cfg.proximityRssiThreshold - (this.cfg.proximityHysteresisDb ?? 8);
+    const isSeparated = (pairKey) => {
+      const [uA, uB] = pairKey.split('|');
+      const rssi = this.#effectiveRssi(match, uA, uB, now);
+      return rssi === null || rssi < exitThreshold;
+    };
+    for (const pairKey of [...match.activeEncounters]) {
+      if (isSeparated(pairKey)) {
+        match.activeEncounters.delete(pairKey);
+      }
+    }
+    for (const pairKey of [...match.battleEncounters]) {
+      if (isSeparated(pairKey)) {
+        match.battleEncounters.delete(pairKey);
+      }
+    }
+    for (const pairKey of [...match.battleStreaks.keys()]) {
+      if (isSeparated(pairKey)) {
+        match.battleStreaks.delete(pairKey);
+      }
+    }
+  }
+
   #evaluateProximityTransfers(room, now) {
     const match = room.match;
-    if (!match || now >= match.deadline) return false;
+    if (!match || now >= match.deadline) {
+      return { transferred: false, battleTriggered: false };
+    }
 
     const threshold = this.cfg.proximityRssiThreshold;
     const requiredHits = this.cfg.proximityConsecutiveHits;
+    const activeBattlePlayers =
+      room.challenge && room.challenge.status === 'active'
+        ? new Set(room.challenge.playerIds)
+        : new Set();
+
+    // Release encounters once devices physically separate so re-approaching works cleanly.
+    this.#pruneSeparatedEncounters(match, now);
+
     let anyTransfer = false;
+    let battleTriggered = false;
+
+    const isDouble = room.setup.mode === 'double';
+    const hasTwoDistinctHolders =
+      isDouble &&
+      match.holders.length === 2 &&
+      match.holders[0] !== match.holders[1];
+
+    // Change 2 (Situation B): Two different bomb holders approaching in Double Bomb mode
+    // MUST trigger a synchronized Double Bomb Battle instead of a normal bomb transfer.
+    if (hasTwoDistinctHolders) {
+      const [holderA, holderB] = match.holders;
+      const pA = room.players.find((p) => p.id === holderA);
+      const pB = room.players.find((p) => p.id === holderB);
+      const pairKey = this.#pairKey(holderA, holderB);
+      const lockedInBattle = activeBattlePlayers.has(holderA) || activeBattlePlayers.has(holderB);
+      const battleBlocked =
+        lockedInBattle ||
+        activeBattlePlayers.size > 0 ||
+        match.battleEncounters.has(pairKey) ||
+        match.activeEncounters.has(pairKey) ||
+        this.#isPairLocked(match, holderA, holderB, now);
+
+      if (pA?.connected && pB?.connected && !battleBlocked) {
+        const rssi = this.#effectiveRssi(match, holderA, holderB, now);
+        if (rssi !== null && rssi >= threshold) {
+          const nextCount = (match.battleStreaks.get(pairKey) ?? 0) + 1;
+          match.battleStreaks.set(pairKey, nextCount);
+          if (nextCount >= requiredHits) {
+            const challenge = createChallenge({
+              playerIds: [holderA, holderB],
+              previousType: room.lastChallengeType,
+              now,
+            });
+            room.challenge = challenge;
+            room.lastChallengeType = challenge.type;
+            activeBattlePlayers.add(holderA);
+            activeBattlePlayers.add(holderB);
+            match.battleEncounters.add(pairKey);
+            match.activeEncounters.add(pairKey);
+            match.battleStreaks.delete(pairKey);
+            match.sightings.delete(`${holderA}->${holderB}`);
+            match.sightings.delete(`${holderB}->${holderA}`);
+            this.#clearStreaksForTransfer(match, 0, holderA, holderB);
+            this.#clearStreaksForTransfer(match, 1, holderA, holderB);
+            this.#emit(room, 'challenge_state');
+            battleTriggered = true;
+          }
+        } else {
+          match.battleStreaks.delete(pairKey);
+        }
+      }
+    }
 
     for (let index = 0; index < match.holders.length; index += 1) {
       const holderId = match.holders[index];
       const holder = room.players.find((p) => p.id === holderId);
       if (!holder || !holder.connected) continue;
+
+      // Lock bomb ownership while this holder is competing in an active Double Bomb Battle.
+      if (activeBattlePlayers.has(holderId)) {
+        for (const k of [...match.streaks.keys()]) {
+          if (k.startsWith(`${index}:`)) match.streaks.delete(k);
+        }
+        continue;
+      }
 
       // Independent per-bomb cooldown: skip this bomb while its cooldown is active.
       // Other bombs continue evaluating independently.
@@ -630,10 +813,16 @@ export class GameEngine {
       for (const cand of room.players) {
         if (!cand.connected) continue;
         if (cand.id === holderId) continue;
-        // Double Bomb allows both bombs to be held by the same player.
-        if (room.setup.mode !== 'double' && match.holders.includes(cand.id)) continue;
-        // Prevent conflicting reverse/swap transfer with a pair still in cooldown.
+        // Lock players currently competing in an active Double Bomb Battle.
+        if (activeBattlePlayers.has(cand.id)) continue;
+        // Never fall through to a normal bomb transfer between two bomb holders.
+        // Situation B triggers Double Bomb Battle; Situation C (1 player holds both) still
+        // transfers to non-holders cleanly.
+        if (match.holders.includes(cand.id)) continue;
+        // Prevent conflicting reverse/swap transfer or repeated trigger in same encounter.
+        const pKey = this.#pairKey(holderId, cand.id);
         if (this.#isPairLocked(match, holderId, cand.id, now)) continue;
+        if (match.activeEncounters.has(pKey)) continue;
 
         const rssi = this.#effectiveRssi(match, holderId, cand.id, now);
         if (rssi !== null && rssi >= threshold && rssi > bestRssi) {
@@ -643,7 +832,7 @@ export class GameEngine {
       }
 
       if (!bestTargetId) {
-        // Nobody eligible is currently within near-touch range; reset streak for this bomb.
+        // Nobody eligible is currently within proximity range; reset streak for this bomb.
         for (const k of [...match.streaks.keys()]) {
           if (k.startsWith(`${index}:`)) match.streaks.delete(k);
         }
@@ -658,13 +847,13 @@ export class GameEngine {
       match.streaks.set(streakKey, nextCount);
 
       if (nextCount >= requiredHits) {
-        // Execute authoritative one-way automatic transfer.
+        // Execute authoritative one-way automatic BLE transfer.
         this.#applyTransfer(room, match, index, holderId, bestTargetId, now, 'ble');
         anyTransfer = true;
       }
     }
 
-    return anyTransfer;
+    return { transferred: anyTransfer, battleTriggered };
   }
 
   markConnected(userId, connected, now = Date.now()) {
@@ -777,6 +966,7 @@ export class GameEngine {
 
     room.status = 'active';
     room.voting = null;
+    room.challenge = null;
     room.match = {
       id: createId('mch'),
       startedAt: at,
@@ -796,6 +986,9 @@ export class GameEngine {
       userByBleTag,
       sightings: new Map(),
       streaks: new Map(),
+      battleStreaks: new Map(),
+      activeEncounters: new Set(),
+      battleEncounters: new Set(),
       cooldowns: new Array(holderCount).fill(null),
       pairCooldowns: new Map(),
     };
@@ -1174,6 +1367,7 @@ export class GameEngine {
       maxPlayers: room.maxPlayers,
       setup: { ...room.setup },
       startsAt: room.startsAt,
+      invite: this.#buildInvite(room, now),
       players: room.players.map((p) => ({
         id: p.id,
         name: p.name,

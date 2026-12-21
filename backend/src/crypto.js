@@ -43,6 +43,25 @@ export function generateHexTag(bytes = 4) {
   return crypto.randomBytes(bytes).toString('hex');
 }
 
+/** Signs a room invitation code with HMAC-SHA256 (returns 16 lowercase hex chars). */
+export function signRoomInvite(roomCode, nonce, secret) {
+  return crypto
+    .createHmac('sha256', secret)
+    .update(`hotpotato:v1:${roomCode}:${nonce}`)
+    .digest('hex')
+    .slice(0, 16);
+}
+
+/** Constant-time verification of an HMAC-SHA256 room invite signature. */
+export function verifyRoomInvite(roomCode, nonce, sig, secret) {
+  if (!roomCode || !nonce || !sig || typeof sig !== 'string') return false;
+  const expected = signRoomInvite(roomCode, nonce, secret);
+  const a = Buffer.from(sig.toLowerCase(), 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
 export function pickRandom(items) {
   if (!items.length) return undefined;
   return items[crypto.randomInt(0, items.length)];

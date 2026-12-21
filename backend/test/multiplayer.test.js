@@ -120,10 +120,11 @@ describe('HOT POTATO authoritative multiplayer backend', () => {
       dbPath: ':memory:',
       countdownMs: 250,
       countdownGoDelayMs: 50,
-      proximityRssiThreshold: -45,
+      proximityRssiThreshold: -55,
+      proximityHysteresisDb: 8,
       proximityCooldownMs: 350, // Shortened strictly for fast deterministic cooldown tests
-      proximityConsecutiveHits: 3,
-      proximityReportMaxAgeMs: 2000,
+      proximityConsecutiveHits: 2,
+      proximityReportMaxAgeMs: 1500,
       reconnectGraceMs: 400,
       tickIntervalMs: 30,
       minDurationSec: 1, // Relaxed strictly for fast deterministic tests
@@ -255,48 +256,53 @@ describe('HOT POTATO authoritative multiplayer backend', () => {
     assert.equal(manual.status, 403);
     assert.equal(manual.data.code, 'PROXIMITY_ONLY');
 
-    // Reading merely nearby (-55 dBm) must NOT transfer anymore with tight -45 dBm tap range!
+    // Reading below -55 dBm threshold (-68 dBm) must NOT transfer!
     for (let i = 0; i < 3; i += 1) {
       const nearby = await holderClient.req('POST', `/api/rooms/${code}/proximity`, {
-        readings: [{ tag: farTag, rssi: -55 }],
+        readings: [{ tag: farTag, rssi: -68 }],
       });
       assert.equal(nearby.status, 200);
       assert.equal(nearby.data.transferred, false);
       assert.equal(nearby.data.room.match.holders[0], holderClient.user.id);
     }
 
-    // Two touch-level readings (-42 dBm) start streak but do not fire yet (needs 3 hits).
+    // First close BLE reading (-42 dBm) starts streak but does not fire yet (needs 2 hits).
     const hit1 = await holderClient.req('POST', `/api/rooms/${code}/proximity`, {
       readings: [{ tag: closeTag, rssi: -42 }, { tag: farTag, rssi: -68 }],
     });
     assert.equal(hit1.data.transferred, false);
-    const hit2 = await holderClient.req('POST', `/api/rooms/${code}/proximity`, {
-      readings: [{ tag: closeTag, rssi: -41 }, { tag: farTag, rssi: -66 }],
-    });
-    assert.equal(hit2.data.transferred, false);
 
-    // Third consecutive touch-level reading automatically transfers to closest phone!
-    const hit3 = await holderClient.req('POST', `/api/rooms/${code}/proximity`, {
+    // Second consecutive close BLE reading automatically transfers to closest phone!
+    const hit2 = await holderClient.req('POST', `/api/rooms/${code}/proximity`, {
       readings: [{ tag: closeTag, rssi: -39 }, { tag: farTag, rssi: -66 }],
     });
-    assert.equal(hit3.status, 200);
-    assert.equal(hit3.data.transferred, true);
-    assert.equal(hit3.data.room.match.holders[0], closeTarget.user.id);
+    assert.equal(hit2.status, 200);
+    assert.equal(hit2.data.transferred, true);
+    assert.equal(hit2.data.room.match.holders[0], closeTarget.user.id);
 
-    // Immediate NFC tap back within cooldown window MUST be blocked (anti-ping-pong).
-    const blockedNfc = await closeTarget.req('POST', `/api/rooms/${code}/proximity`, {
-      readings: [{ tag: holderTag, source: 'nfc' }],
+    // Immediate BLE bounce back within cooldown MUST be blocked.
+    await closeTarget.req('POST', `/api/rooms/${code}/proximity`, {
+      readings: [{ tag: holderTag, rssi: -40 }],
     });
-    assert.equal(blockedNfc.data.transferred, false);
-    assert.equal(blockedNfc.data.room.match.holders[0], closeTarget.user.id);
+    const blockedBle = await closeTarget.req('POST', `/api/rooms/${code}/proximity`, {
+      readings: [{ tag: holderTag, rssi: -40 }],
+    });
+    assert.equal(blockedBle.data.transferred, false);
+    assert.equal(blockedBle.data.room.match.holders[0], closeTarget.user.id);
 
-    // Wait for cooldown to expire (350ms test cooldown), then confirm 1-hit NFC tap passes back instantly!
+    // Wait for cooldown to expire AND separate below hysteresis, then re-approach transfers back!
     await new Promise((r) => setTimeout(r, 420));
-    const nfcPassBack = await closeTarget.req('POST', `/api/rooms/${code}/proximity`, {
-      readings: [{ tag: holderTag, source: 'nfc' }],
+    await closeTarget.req('POST', `/api/rooms/${code}/proximity`, {
+      readings: [{ tag: holderTag, rssi: -75 }],
     });
-    assert.equal(nfcPassBack.data.transferred, true);
-    assert.equal(nfcPassBack.data.room.match.holders[0], holderClient.user.id);
+    await closeTarget.req('POST', `/api/rooms/${code}/proximity`, {
+      readings: [{ tag: holderTag, rssi: -40 }],
+    });
+    const passBack = await closeTarget.req('POST', `/api/rooms/${code}/proximity`, {
+      readings: [{ tag: holderTag, rssi: -40 }],
+    });
+    assert.equal(passBack.data.transferred, true);
+    assert.equal(passBack.data.room.match.holders[0], holderClient.user.id);
 
     // Wait for match explosion result.
     const res1 = await p1.waitFor((m) => m.type === 'match_result', 5000);
@@ -343,20 +349,27 @@ describe('HOT POTATO authoritative multiplayer backend', () => {
     const freeId = [p1.user.id, p2.user.id, p3.user.id].find((id) => id !== h0 && id !== h1);
     const freeTag = roomObj.match.bleTagByUser.get(freeId);
 
-    // Two bomb holders tapping backs via NFC in Double Bomb mode now transfers (both bombs allowed on same player).
-    const stacked = await byId.get(h0).req('POST', `/api/rooms/${code}/proximity`, {
-      readings: [{ tag: h1Tag, source: 'nfc' }],
+    // Two different bomb holders approaching via BLE in Double Bomb mode trigger Double Bomb Battle (NO normal transfer).
+    await byId.get(h0).req('POST', `/api/rooms/${code}/proximity`, {
+      readings: [{ tag: h1Tag, rssi: -42 }],
     });
-    assert.equal(stacked.data.transferred, true);
-    assert.deepEqual(stacked.data.room.match.holders, [h1, h1]);
+    const collided = await byId.get(h0).req('POST', `/api/rooms/${code}/proximity`, {
+      readings: [{ tag: h1Tag, rssi: -41 }],
+    });
+    assert.equal(collided.data.transferred, false);
+    assert.equal(collided.data.battleTriggered, true);
+    assert.deepEqual(collided.data.room.match.holders, [h0, h1]);
+    assert.equal(collided.data.room.challenge.status, 'active');
 
-    // When the free third player taps the double holder during Bomb 0's cooldown,
-    // Bomb 0 stays locked on h1 and the eligible Bomb 1 transfers cleanly in 1 hit!
-    const passed = await byId.get(h1).req('POST', `/api/rooms/${code}/proximity`, {
-      readings: [{ tag: freeTag, source: 'nfc' }],
+    // Bomb 0 & 1 are locked while battle is active — free player approaching cannot steal either bomb.
+    await byId.get(h1).req('POST', `/api/rooms/${code}/proximity`, {
+      readings: [{ tag: freeTag, rssi: -40 }],
     });
-    assert.equal(passed.data.transferred, true);
-    assert.deepEqual(passed.data.room.match.holders, [h1, freeId]);
+    const locked = await byId.get(h1).req('POST', `/api/rooms/${code}/proximity`, {
+      readings: [{ tag: freeTag, rssi: -40 }],
+    });
+    assert.equal(locked.data.transferred, false);
+    assert.deepEqual(locked.data.room.match.holders, [h0, h1]);
 
     await p1.req('POST', `/api/rooms/${code}/close`);
     await Promise.all([p1.disconnectWs(), p2.disconnectWs(), p3.disconnectWs()]);
@@ -421,7 +434,10 @@ describe('HOT POTATO authoritative multiplayer backend', () => {
     holderClient.clearMessages();
     targetClient.clearMessages();
     await holderClient.req('POST', `/api/rooms/${code}/proximity`, {
-      readings: [{ tag: targetTag, source: 'nfc' }],
+      readings: [{ tag: targetTag, rssi: -40 }],
+    });
+    await holderClient.req('POST', `/api/rooms/${code}/proximity`, {
+      readings: [{ tag: targetTag, rssi: -40 }],
     });
     assert.equal(roomObj.match.holders[0], targetClient.user.id);
 
@@ -474,5 +490,47 @@ describe('HOT POTATO authoritative multiplayer backend', () => {
     assert.equal(rejoinClosed.data.code, 'ROOM_CLOSED');
 
     await guest.disconnectWs();
+  });
+
+  it('validates signed QR room invitations, rejects tampered/closed/invalid invites, and prevents duplicate memberships', async () => {
+    const host = createClient(baseUrl, wsUrl);
+    const guest = createClient(baseUrl, wsUrl);
+    await host.register('QrHost', 'password1');
+    await guest.register('QrGuest', 'password2');
+
+    const created = await host.req('POST', '/api/rooms', { mode: 'classic', duration: 60, privacy: 'Private' });
+    assert.equal(created.status, 201);
+    const invite = created.data.room.invite;
+    assert.ok(invite && invite.url.startsWith('hotpotato://join?'));
+    // Zero passwords or tokens leaked inside QR invite URL.
+    assert.equal(invite.url.includes('password'), false);
+    assert.equal(invite.url.includes(host.token), false);
+
+    // Invalid protocol rejected.
+    const badProto = await guest.req('POST', '/api/rooms/join-invite', { invite: 'https://example.com/?code=ABC123' });
+    assert.equal(badProto.status, 400);
+
+    // Tampered signature rejected.
+    const tampered = invite.url.replace(/s=[a-f0-9]+/, 's=0000000000000000');
+    const badSig = await guest.req('POST', '/api/rooms/join-invite', { invite: tampered });
+    assert.equal(badSig.status, 403);
+    assert.equal(badSig.data.code, 'INVALID_INVITE_SIGNATURE');
+
+    // Valid invite joins automatically.
+    const joined = await guest.req('POST', '/api/rooms/join-invite', { invite: invite.url });
+    assert.equal(joined.status, 200);
+    assert.equal(joined.data.room.code, created.data.room.code);
+    assert.equal(joined.data.room.players.length, 2);
+
+    // Duplicate QR scan does NOT create duplicate membership.
+    const dupe = await guest.req('POST', '/api/rooms/join-invite', { invite: invite.url });
+    assert.equal(dupe.status, 200);
+    assert.equal(dupe.data.room.players.length, 2);
+
+    // Closed room QR invite rejected.
+    await host.req('POST', `/api/rooms/${created.data.room.code}/close`);
+    const closedJoin = await guest.req('POST', '/api/rooms/join-invite', { invite: invite.url });
+    assert.equal(closedJoin.status, 410);
+    assert.equal(closedJoin.data.code, 'ROOM_CLOSED');
   });
 });
