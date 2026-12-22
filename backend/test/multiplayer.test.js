@@ -124,6 +124,7 @@ describe('HOT POTATO authoritative multiplayer backend', () => {
       proximityHysteresisDb: 8,
       proximityCooldownMs: 350, // Shortened strictly for fast deterministic cooldown tests
       proximityConsecutiveHits: 2,
+      proximityRequireBilateral: false,
       proximityReportMaxAgeMs: 1500,
       reconnectGraceMs: 400,
       tickIntervalMs: 30,

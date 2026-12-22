@@ -717,16 +717,35 @@ export class GameEngine {
     return true;
   }
 
-  #effectiveRssi(match, userA, userB, now) {
+  #effectiveRssiDetails(match, userA, userB, now) {
     const maxAge = this.cfg.proximityReportMaxAgeMs;
     const ab = match.sightings.get(`${userA}->${userB}`);
     const ba = match.sightings.get(`${userB}->${userA}`);
     const freshAb = ab && now - ab.at <= maxAge ? ab.rssi : null;
     const freshBa = ba && now - ba.at <= maxAge ? ba.rssi : null;
-    if (freshAb === null && freshBa === null) return null;
-    if (freshAb === null) return freshBa;
-    if (freshBa === null) return freshAb;
-    return Math.max(freshAb, freshBa);
+    if (freshAb === null && freshBa === null) {
+      return { value: null, bilateral: false, ab: null, ba: null };
+    }
+    if (freshAb !== null && freshBa !== null) {
+      // Conservative consensus: average of both directions so a single noisy
+      // multipath spike on one phone cannot cause a random cross-room transfer.
+      return {
+        value: Math.round((freshAb + freshBa) / 2),
+        bilateral: true,
+        ab: freshAb,
+        ba: freshBa,
+      };
+    }
+    return {
+      value: freshAb ?? freshBa,
+      bilateral: false,
+      ab: freshAb,
+      ba: freshBa,
+    };
+  }
+
+  #effectiveRssi(match, userA, userB, now) {
+    return this.#effectiveRssiDetails(match, userA, userB, now).value;
   }
 
   #effectiveWifiAwareDistanceMm(match, userA, userB, now) {
@@ -738,7 +757,7 @@ export class GameEngine {
     if (freshAb === null && freshBa === null) return null;
     if (freshAb === null) return freshBa;
     if (freshBa === null) return freshAb;
-    return Math.min(freshAb, freshBa);
+    return Math.round((freshAb + freshBa) / 2);
   }
 
   #hasWifiDirectConfirm(match, userA, userB, now) {
@@ -749,32 +768,46 @@ export class GameEngine {
   }
 
   /**
-   * Fuses Wi-Fi Aware hardware ranging, Wi-Fi Direct peer confirmation, and BLE RSSI.
-   * Priority:
-   * 1. Wi-Fi Aware (`distanceMm <= wifiAwareMaxDistanceMm`) -> instant, highest specificity.
-   * 2. Wi-Fi Direct + BLE hybrid (`rssi >= threshold - bonus`) -> instant, cross-checked.
-   * 3. BLE-only (`rssi >= threshold`) -> multi-hit confirmation fallback.
+   * Accurate ~15 cm proximity fusion:
+   * 1. Wi-Fi Aware (`distanceMm <= wifiAwareMaxDistanceMm`) — blocked if BLE clearly shows
+   *    the peer is far away (`rssi < wifiAwareBleGuardRssi`), preventing indoor RTT multipath glitches.
+   * 2. BLE RSSI calibrated for ADVERTISE_TX_POWER_ULTRA_LOW:
+   *    - Requires bilateral agreement (`A->B` AND `B->A` both >= threshold) when enabled,
+   *      eliminating one-way multipath random transfers.
+   *    - Requires `proximityConsecutiveHits` consecutive readings (never a single spike).
+   *    - Wi-Fi Direct DNS-SD is a 20–50 m radio so it never loosens the RSSI threshold.
    */
   #evaluatePairProximity(match, userA, userB, now) {
-    const maxDistMm = this.cfg.wifiAwareMaxDistanceMm ?? 600;
-    const distMm = this.#effectiveWifiAwareDistanceMm(match, userA, userB, now);
-    if (distMm !== null && distMm <= maxDistMm) {
-      return { inRange: true, instant: true, score: 10000 - distMm, via: 'wifi_aware' };
-    }
-
-    const rssi = this.#effectiveRssi(match, userA, userB, now);
+    const rssiInfo = this.#effectiveRssiDetails(match, userA, userB, now);
+    const rssi = rssiInfo.value;
     const threshold = this.cfg.proximityRssiThreshold;
-    const hasWifiDirect = this.#hasWifiDirectConfirm(match, userA, userB, now);
-    const bonusDb = this.cfg.wifiHybridRssiBonusDb ?? 4;
-    if (hasWifiDirect && rssi !== null && rssi >= threshold - bonusDb) {
-      return { inRange: true, instant: true, score: 1000 + rssi, via: 'wifi_hybrid' };
+    const maxDistMm = this.cfg.wifiAwareMaxDistanceMm ?? 250;
+    const bleGuard = this.cfg.wifiAwareBleGuardRssi ?? -68;
+    const distMm = this.#effectiveWifiAwareDistanceMm(match, userA, userB, now);
+
+    // Wi-Fi Aware ranging is accepted ONLY if BLE does not contradict close proximity.
+    if (distMm !== null && distMm <= maxDistMm && (rssi === null || rssi >= bleGuard)) {
+      return { inRange: true, instant: true, score: 10000 - distMm, via: 'wifi_aware', rssi };
     }
 
-    if (rssi !== null && rssi >= threshold) {
-      return { inRange: true, instant: false, score: rssi, via: 'ble' };
+    const requireBilateral = this.cfg.proximityRequireBilateral !== false;
+    const inBleRange =
+      rssi !== null &&
+      rssi >= threshold &&
+      (!requireBilateral || (rssiInfo.bilateral && rssiInfo.ab >= threshold && rssiInfo.ba >= threshold));
+
+    if (inBleRange) {
+      const hasWifiDirect = this.#hasWifiDirectConfirm(match, userA, userB, now);
+      return {
+        inRange: true,
+        instant: false,
+        score: rssi,
+        via: hasWifiDirect ? 'wifi_hybrid' : 'ble',
+        rssi,
+      };
     }
 
-    return { inRange: false, instant: false, score: -Infinity, via: null };
+    return { inRange: false, instant: false, score: -Infinity, via: null, rssi };
   }
 
   #pruneSeparatedEncounters(match, now) {
@@ -902,6 +935,7 @@ export class GameEngine {
 
       let bestTargetId = null;
       let bestScore = -Infinity;
+      let secondBestScore = -Infinity;
       let bestInstant = false;
       let bestVia = 'ble';
 
@@ -918,16 +952,30 @@ export class GameEngine {
         if (match.activeEncounters.has(pKey)) continue;
 
         const prox = this.#evaluatePairProximity(match, holderId, cand.id, now);
-        if (prox.inRange && prox.score > bestScore) {
-          bestScore = prox.score;
-          bestTargetId = cand.id;
-          bestInstant = prox.instant;
-          bestVia = prox.via ?? 'ble';
+        if (prox.inRange) {
+          if (prox.score > bestScore) {
+            secondBestScore = bestScore;
+            bestScore = prox.score;
+            bestTargetId = cand.id;
+            bestInstant = prox.instant;
+            bestVia = prox.via ?? 'ble';
+          } else if (prox.score > secondBestScore) {
+            secondBestScore = prox.score;
+          }
         }
       }
 
-      if (!bestTargetId) {
-        // Nobody eligible is currently within proximity range; reset streak for this bomb.
+      // Ambiguity guard: in a crowded group, if two BLE candidates are nearly tied
+      // (within proximityPeerMarginDb), wait instead of picking a random player!
+      const marginDb = this.cfg.proximityPeerMarginDb ?? 4;
+      const isAmbiguous =
+        !bestInstant &&
+        bestTargetId !== null &&
+        Number.isFinite(secondBestScore) &&
+        bestScore - secondBestScore < marginDb;
+
+      if (!bestTargetId || isAmbiguous) {
+        // Nobody clearly closest within ~15 cm; reset streak for this bomb.
         for (const k of [...match.streaks.keys()]) {
           if (k.startsWith(`${index}:`)) match.streaks.delete(k);
         }

@@ -29,6 +29,8 @@ describe('HOT POTATO Dare Giver selection algorithm', () => {
       countdownMs: 50,
       countdownGoDelayMs: 0,
       proximityCooldownMs: 0,
+      proximityConsecutiveHits: 2,
+      proximityRequireBilateral: false,
       votingDurationMs: 1000,
     });
     // Seed users in DB so FK constraints pass when matches are recorded.

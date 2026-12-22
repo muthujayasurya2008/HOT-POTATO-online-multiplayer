@@ -27,16 +27,22 @@ export const config = Object.freeze({
   countdownMs: intEnv('COUNTDOWN_MS', 3000, 500, 15_000),
   countdownGoDelayMs: intEnv('COUNTDOWN_GO_DELAY_MS', 600, 0, 5000),
   invisibleHoldMs: intEnv('INVISIBLE_HOLD_MS', 10_000, 500, 60_000),
-  proximityRssiThreshold: intEnv('PROXIMITY_RSSI_THRESHOLD', -55, -100, -10),
-  proximityHysteresisDb: intEnv('PROXIMITY_HYSTERESIS_DB', 8, 2, 25),
+  // Calibrated for ADVERTISE_TX_POWER_ULTRA_LOW (~15 cm close-range transfer).
+  // Both phones must agree (bilateral check) before transferring.
+  proximityRssiThreshold: intEnv('PROXIMITY_RSSI_THRESHOLD', -56, -100, -10),
+  proximityHysteresisDb: intEnv('PROXIMITY_HYSTERESIS_DB', 10, 2, 25),
   proximityCooldownMs: intEnv('PROXIMITY_COOLDOWN_MS', 3000, 500, 30_000),
-  proximityReportMaxAgeMs: intEnv('PROXIMITY_REPORT_MAX_AGE_MS', 1500, 250, 10_000),
-  proximityConsecutiveHits: intEnv('PROXIMITY_CONSECUTIVE_HITS', 2, 1, 10),
-  // Hybrid Wi-Fi Aware (NAN ranging) + Wi-Fi Direct (DNS-SD) fusion tuning.
-  wifiAwareMaxDistanceMm: intEnv('WIFI_AWARE_MAX_DISTANCE_MM', 600, 100, 5000),
-  wifiAwareHysteresisMm: intEnv('WIFI_AWARE_HYSTERESIS_MM', 350, 100, 2000),
+  proximityReportMaxAgeMs: intEnv('PROXIMITY_REPORT_MAX_AGE_MS', 1200, 250, 10_000),
+  proximityConsecutiveHits: intEnv('PROXIMITY_CONSECUTIVE_HITS', 3, 1, 10),
+  proximityPeerMarginDb: intEnv('PROXIMITY_PEER_MARGIN_DB', 4, 0, 20),
+  proximityRequireBilateral: process.env.PROXIMITY_REQUIRE_BILATERAL !== 'false',
+  // Wi-Fi Aware RTT ranging is used strictly when tightly within range AND NOT contradicted by weak BLE.
+  // Wi-Fi Direct DNS-SD is a 20–50 m radio and must NEVER relax the distance threshold.
+  wifiAwareMaxDistanceMm: intEnv('WIFI_AWARE_MAX_DISTANCE_MM', 250, 100, 5000),
+  wifiAwareHysteresisMm: intEnv('WIFI_AWARE_HYSTERESIS_MM', 250, 100, 2000),
+  wifiAwareBleGuardRssi: intEnv('WIFI_AWARE_BLE_GUARD_RSSI', -68, -100, -20),
   wifiHybridConfirmMs: intEnv('WIFI_HYBRID_CONFIRM_MS', 2500, 500, 10_000),
-  wifiHybridRssiBonusDb: intEnv('WIFI_HYBRID_RSSI_BONUS_DB', 4, 0, 15),
+  wifiHybridRssiBonusDb: intEnv('WIFI_HYBRID_RSSI_BONUS_DB', 0, 0, 15),
   // Automatically clear finished Double Bomb Battle result from room state so it cannot reappear.
   challengeResultTtlMs: intEnv('CHALLENGE_RESULT_TTL_MS', 8000, 500, 60_000),
   inviteSecret: process.env.INVITE_SECRET ?? null,

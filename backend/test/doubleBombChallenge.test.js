@@ -35,6 +35,7 @@ describe('Double Bomb 4 Mini-Games & Universal BOMB_TRANSFER_SUCCESS', () => {
       proximityRssiThreshold: -45,
       proximityCooldownMs: 500,
       proximityConsecutiveHits: 2,
+      proximityRequireBilateral: false,
       challengeResultTtlMs: 500,
     });
     events = [];

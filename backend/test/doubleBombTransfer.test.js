@@ -33,6 +33,7 @@ describe('Double Bomb one-way transfer with independent per-bomb cooldown', () =
       proximityHysteresisDb: 8,
       proximityCooldownMs: COOLDOWN_MS,
       proximityConsecutiveHits: 2,
+      proximityRequireBilateral: false,
       proximityReportMaxAgeMs: 1500,
     });
     for (const u of ['a', 'b', 'c', 'd']) {

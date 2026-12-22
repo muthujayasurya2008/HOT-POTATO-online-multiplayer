@@ -27,15 +27,18 @@ describe('Hybrid Wi-Fi Aware + Wi-Fi Direct + BLE proximity fusion', () => {
     engine = new GameEngine(db, {
       countdownMs: 50,
       countdownGoDelayMs: 0,
-      proximityRssiThreshold: -55,
-      proximityHysteresisDb: 8,
+      proximityRssiThreshold: -56,
+      proximityHysteresisDb: 10,
       proximityCooldownMs: 3000,
       proximityConsecutiveHits: 2,
-      proximityReportMaxAgeMs: 1500,
-      wifiAwareMaxDistanceMm: 600,
-      wifiAwareHysteresisMm: 350,
+      proximityPeerMarginDb: 4,
+      proximityRequireBilateral: true,
+      proximityReportMaxAgeMs: 1200,
+      wifiAwareMaxDistanceMm: 250,
+      wifiAwareHysteresisMm: 250,
+      wifiAwareBleGuardRssi: -68,
       wifiHybridConfirmMs: 2500,
-      wifiHybridRssiBonusDb: 4,
+      wifiHybridRssiBonusDb: 0,
     });
     for (const u of ['a', 'b', 'c', 'd']) {
       db.db.prepare(
@@ -49,7 +52,7 @@ describe('Hybrid Wi-Fi Aware + Wi-Fi Direct + BLE proximity fusion', () => {
     db.close();
   });
 
-  it('Wi-Fi Aware hardware ranging triggers instant 1-hit transfer and selects the closest specific peer', () => {
+  it('Wi-Fi Aware hardware ranging triggers instant 1-hit transfer only when tightly within 250mm and not contradicted by weak BLE', () => {
     const users = [makeUser('a', 'A'), makeUser('b', 'B'), makeUser('c', 'C')];
     const t0 = 1_000_000;
     const room = setupActiveRoom(engine, 'classic', users, t0);
@@ -58,23 +61,32 @@ describe('Hybrid Wi-Fi Aware + Wi-Fi Direct + BLE proximity fusion', () => {
     const tagB = m.bleTagByUser.get('b');
     const tagC = m.bleTagByUser.get('c');
 
-    // Out-of-range Wi-Fi Aware reading (1200 mm > 600 mm) must NOT transfer.
+    // Out-of-range Wi-Fi Aware reading (400 mm > 250 mm) must NOT transfer.
     const far = engine.reportProximity(
       room.code,
       'a',
-      [{ tag: tagB, source: 'wifi_aware', distanceMm: 1200, rssi: -68 }],
+      [{ tag: tagB, source: 'wifi_aware', distanceMm: 400, rssi: -52 }],
       t0 + 200,
     );
     assert.equal(far.transferred, false);
+
+    // Noisy Wi-Fi Aware spike (180 mm) contradicted by weak BLE (-78 dBm < -68 guard) MUST BE BLOCKED!
+    const guarded = engine.reportProximity(
+      room.code,
+      'a',
+      [{ tag: tagB, source: 'wifi_aware', distanceMm: 180, rssi: -78 }],
+      t0 + 250,
+    );
+    assert.equal(guarded.transferred, false);
     assert.deepEqual(m.holders, ['a']);
 
-    // Both B (520 mm) and C (280 mm) are within range simultaneously: closest (C) MUST win in 1 hit!
+    // Both B (220 mm) and C (120 mm) tightly in range with valid BLE: closest (C) wins!
     const hit = engine.reportProximity(
       room.code,
       'a',
       [
-        { tag: tagB, source: 'wifi_aware', distanceMm: 520, rssi: -50 },
-        { tag: tagC, source: 'wifi_aware', distanceMm: 280, rssi: -56 },
+        { tag: tagB, source: 'wifi_aware', distanceMm: 220, rssi: -50 },
+        { tag: tagC, source: 'wifi_aware', distanceMm: 120, rssi: -48 },
       ],
       t0 + 300,
     );
@@ -83,31 +95,47 @@ describe('Hybrid Wi-Fi Aware + Wi-Fi Direct + BLE proximity fusion', () => {
     assert.equal(m.passed.via, 'wifi_aware');
   });
 
-  it('Wi-Fi Direct + BLE hybrid confirmation triggers instant 1-hit transfer (faster than 2-hit BLE alone)', () => {
+  it('Wi-Fi Direct NEVER loosens BLE threshold; bilateral BLE agreement is strictly required to stop random spikes', () => {
     const users = [makeUser('a', 'A'), makeUser('b', 'B'), makeUser('c', 'C')];
     const t0 = 2_000_000;
     const room = setupActiveRoom(engine, 'classic', users, t0);
     const m = room.match;
     m.holders = ['a'];
+    const tagA = m.bleTagByUser.get('a');
     const tagB = m.bleTagByUser.get('b');
+    const tagC = m.bleTagByUser.get('c');
 
-    // Step 1: Silent Wi-Fi Direct DNS-SD confirms B is present (no transfer by itself).
-    const direct = engine.reportProximity(
-      room.code,
-      'a',
-      [{ tag: tagB, source: 'wifi_direct' }],
-      t0 + 200,
-    );
-    assert.equal(direct.transferred, false);
+    // Wi-Fi Direct confirms B is in the same room.
+    engine.reportProximity(room.code, 'a', [{ tag: tagB, source: 'wifi_direct' }], t0 + 100);
 
-    // Step 2: Single BLE reading at -58 dBm (within threshold -55 - 4 bonus = -59 dBm) fires immediately!
-    const hybrid = engine.reportProximity(
+    // One-way BLE reading at -58 dBm (previously triggered via Wi-Fi Direct bonus) MUST NOT transfer!
+    const loose = engine.reportProximity(
       room.code,
       'a',
       [{ tag: tagB, source: 'ble', rssi: -58 }],
-      t0 + 300,
+      t0 + 150,
     );
-    assert.equal(hybrid.transferred, true);
+    assert.equal(loose.transferred, false);
+
+    // Strong one-way spike (-40 dBm from A only, B has NOT reported A) MUST NOT transfer!
+    const oneWay1 = engine.reportProximity(room.code, 'a', [{ tag: tagB, source: 'ble', rssi: -40 }], t0 + 200);
+    const oneWay2 = engine.reportProximity(room.code, 'a', [{ tag: tagB, source: 'ble', rssi: -40 }], t0 + 250);
+    assert.equal(oneWay1.transferred, false);
+    assert.equal(oneWay2.transferred, false);
+    assert.deepEqual(m.holders, ['a']);
+
+    // Crowded ambiguity check: B (-44/-44) and C (-46/-46) are within 2 dB (< 4 dB margin) -> WAIT instead of picking randomly!
+    engine.reportProximity(room.code, 'a', [{ tag: tagB, rssi: -44 }, { tag: tagC, rssi: -46 }], t0 + 300);
+    engine.reportProximity(room.code, 'b', [{ tag: tagA, rssi: -44 }], t0 + 310);
+    const ambiguous = engine.reportProximity(room.code, 'c', [{ tag: tagA, rssi: -46 }], t0 + 320);
+    assert.equal(ambiguous.transferred, false);
+    assert.deepEqual(m.holders, ['a']);
+
+    // Now B clearly pulls closer (-42/-42 vs C -48/-48 = 6 dB margin >= 4 dB) -> 2 consecutive hits transfer specifically to B!
+    const step1 = engine.reportProximity(room.code, 'a', [{ tag: tagB, rssi: -42 }, { tag: tagC, rssi: -48 }], t0 + 400);
+    assert.equal(step1.transferred, false); // Hit 1 of 2
+    const step2 = engine.reportProximity(room.code, 'b', [{ tag: tagA, rssi: -42 }], t0 + 410);
+    assert.equal(step2.transferred, true); // Hit 2 of 2 -> transferred specifically to B!
     assert.deepEqual(m.holders, ['b']);
     assert.equal(m.passed.via, 'wifi_hybrid');
   });
@@ -123,7 +151,7 @@ describe('Hybrid Wi-Fi Aware + Wi-Fi Direct + BLE proximity fusion', () => {
     const res = engine.reportProximity(
       room.code,
       'a',
-      [{ tag: tagB, source: 'wifi_aware', distanceMm: 410 }],
+      [{ tag: tagB, source: 'wifi_aware', distanceMm: 180, rssi: -50 }],
       t0 + 200,
     );
     assert.equal(res.transferred, false);
@@ -145,34 +173,34 @@ describe('Hybrid Wi-Fi Aware + Wi-Fi Direct + BLE proximity fusion', () => {
     const t1 = engine.reportProximity(
       room.code,
       'a',
-      [{ tag: tagB, source: 'wifi_aware', distanceMm: 350 }],
+      [{ tag: tagB, source: 'wifi_aware', distanceMm: 180, rssi: -48 }],
       t0 + 200,
     );
     assert.equal(t1.transferred, true);
     assert.deepEqual(m.holders, ['b']);
 
-    // Even after cooldown expires, staying at 800 mm (<= 600 + 350 = 950 mm exit) must NOT repeat!
+    // Even after cooldown expires, staying at 420 mm (<= 250 + 250 = 500 mm exit) must NOT repeat!
     const stillClose = engine.reportProximity(
       room.code,
       'b',
-      [{ tag: tagA, source: 'wifi_aware', distanceMm: 800 }],
+      [{ tag: tagA, source: 'wifi_aware', distanceMm: 420, rssi: -58 }],
       t0 + 4000,
     );
     assert.equal(stillClose.transferred, false);
 
-    // Separate to 1400 mm (> 950 mm exit) to release encounter.
+    // Separate to 900 mm (> 500 mm exit) to release encounter.
     engine.reportProximity(
       room.code,
       'b',
-      [{ tag: tagA, source: 'wifi_aware', distanceMm: 1400 }],
+      [{ tag: tagA, source: 'wifi_aware', distanceMm: 900, rssi: -75 }],
       t0 + 4200,
     );
 
-    // Re-approach to 300 mm -> transfers B -> A cleanly!
+    // Re-approach to 150 mm -> transfers B -> A cleanly!
     const rePass = engine.reportProximity(
       room.code,
       'b',
-      [{ tag: tagA, source: 'wifi_aware', distanceMm: 300 }],
+      [{ tag: tagA, source: 'wifi_aware', distanceMm: 150, rssi: -46 }],
       t0 + 4400,
     );
     assert.equal(rePass.transferred, true);
