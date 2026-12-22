@@ -34,6 +34,7 @@ export class PostgresHotPotatoDb {
       idleTimeoutMillis: 30_000,
     });
     this.isAsync = true;
+    this._lastSeenWriteByToken = new Map();
   }
 
   async init() {
@@ -169,7 +170,15 @@ export class PostgresHotPotatoDb {
       await this.pool.query('DELETE FROM sessions WHERE token_hash = $1', [tokenHash]);
       return null;
     }
-    this.pool.query('UPDATE sessions SET last_seen_at = $1 WHERE token_hash = $2', [now, tokenHash]).catch(() => {});
+    // Throttle last_seen_at writes to once per minute per session to avoid DB write storms.
+    const lastWrite = this._lastSeenWriteByToken.get(tokenHash) ?? 0;
+    if (now - lastWrite >= 60_000) {
+      this._lastSeenWriteByToken.set(tokenHash, now);
+      if (this._lastSeenWriteByToken.size > 2000) {
+        this._lastSeenWriteByToken.clear();
+      }
+      this.pool.query('UPDATE sessions SET last_seen_at = $1 WHERE token_hash = $2', [now, tokenHash]).catch(() => {});
+    }
     return this.#publicUser(row);
   }
 

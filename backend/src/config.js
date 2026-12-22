@@ -30,8 +30,9 @@ export const config = Object.freeze({
   // Calibrated for ADVERTISE_TX_POWER_LOW (reliable touch / nearby ~15–30 cm transfer across Android phones).
   // Uses conservative average when both phones report, while allowing single-sided reports so
   // angled phones or asymmetric antennas never deadlock a real close-range transfer.
-  proximityRssiThreshold: intEnv('PROXIMITY_RSSI_THRESHOLD', -56, -100, -10),
-  proximityHysteresisDb: intEnv('PROXIMITY_HYSTERESIS_DB', 8, 2, 25),
+  // Calibrated for ADVERTISE_TX_POWER_LOW (~20 cm radius transfer across Android phones).
+  proximityRssiThreshold: intEnv('PROXIMITY_RSSI_THRESHOLD', -58, -100, -10),
+  proximityHysteresisDb: intEnv('PROXIMITY_HYSTERESIS_DB', 6, 2, 25),
   proximityCooldownMs: intEnv('PROXIMITY_COOLDOWN_MS', 2000, 500, 30_000),
   proximityReportMaxAgeMs: intEnv('PROXIMITY_REPORT_MAX_AGE_MS', 1500, 250, 10_000),
   // 1-hit instant transfer on first close reading (zero extra round-trip wait).

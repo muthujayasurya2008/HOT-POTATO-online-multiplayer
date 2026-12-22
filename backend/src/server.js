@@ -37,8 +37,9 @@ export function createHotPotatoServer(options = {}) {
 
   /** @type {Map<string, Set<WebSocket>>} userId -> sockets */
   const socketsByUser = new Map();
-  /** @type {WeakMap<WebSocket, { userId: string, token: string, roomCode: string | null }>} */
+  /** @type {WeakMap<WebSocket, { userId: string, token: string, user: object, authCheckedAt: number, roomCode: string | null }>} */
   const socketMeta = new WeakMap();
+  const WS_AUTH_CACHE_MS = 15_000;
 
   function sendJson(res, status, payload) {
     const body = JSON.stringify(payload);
@@ -213,6 +214,7 @@ export function createHotPotatoServer(options = {}) {
         return;
       }
 
+      // Auth endpoints
       if (req.method === 'POST' && pathname === '/api/auth/logout') {
         const token = extractToken(req);
         await db.revokeToken(token);
@@ -461,10 +463,14 @@ export function createHotPotatoServer(options = {}) {
     }
   });
 
-  // WebSocket server on /ws
-  const wss = new WebSocketServer({ noServer: true });
+  // WebSocket server on /ws — disable perMessageDeflate for minimal latency on small game frames.
+  const wss = new WebSocketServer({ noServer: true, perMessageDeflate: false });
 
   server.on('upgrade', async (req, socket, head) => {
+    // Disable Nagle's algorithm so tiny bomb-transfer frames flush instantly over TCP.
+    if (typeof socket.setNoDelay === 'function') {
+      socket.setNoDelay(true);
+    }
     const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
     if (url.pathname !== '/ws') {
       socket.destroy();
@@ -494,7 +500,13 @@ export function createHotPotatoServer(options = {}) {
       socketsByUser.set(user.id, set);
     }
     set.add(ws);
-    socketMeta.set(ws, { userId: user.id, token, roomCode: null });
+    socketMeta.set(ws, {
+      userId: user.id,
+      token,
+      user,
+      authCheckedAt: Date.now(),
+      roomCode: null,
+    });
 
     const active = engine.markConnected(user.id, true);
     sendWs(ws, 'connected', {
@@ -518,11 +530,25 @@ export function createHotPotatoServer(options = {}) {
         return;
       }
 
-      let freshUser = null;
-      try {
-        freshUser = await db.authenticateToken(token);
-      } catch {
-        freshUser = null;
+      // Fast path: reuse verified WS session for up to 15s instead of hammering PostgreSQL
+      // with SELECT + UPDATE on every single BLE proximity frame!
+      const meta = socketMeta.get(ws);
+      const nowMs = Date.now();
+      let freshUser = meta?.user ?? null;
+      const { type, payload = {}, requestId } = msg ?? {};
+      const isHotFrame =
+        type === 'proximity_report' || type === 'ping' || type === 'challenge_action';
+
+      if (!freshUser || !isHotFrame || !meta || nowMs - meta.authCheckedAt >= WS_AUTH_CACHE_MS) {
+        try {
+          freshUser = await db.authenticateToken(token);
+          if (meta && freshUser) {
+            meta.user = freshUser;
+            meta.authCheckedAt = nowMs;
+          }
+        } catch {
+          freshUser = null;
+        }
       }
       if (!freshUser) {
         sendWs(ws, 'error', { code: 'UNAUTHORIZED', message: 'Session expired. Please log in again.' });
@@ -530,7 +556,6 @@ export function createHotPotatoServer(options = {}) {
         return;
       }
 
-      const { type, payload = {}, requestId } = msg ?? {};
       try {
         switch (type) {
           case 'ping':
