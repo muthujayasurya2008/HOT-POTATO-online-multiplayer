@@ -37,6 +37,8 @@ export const config = Object.freeze({
   wifiAwareHysteresisMm: intEnv('WIFI_AWARE_HYSTERESIS_MM', 350, 100, 2000),
   wifiHybridConfirmMs: intEnv('WIFI_HYBRID_CONFIRM_MS', 2500, 500, 10_000),
   wifiHybridRssiBonusDb: intEnv('WIFI_HYBRID_RSSI_BONUS_DB', 4, 0, 15),
+  // Automatically clear finished Double Bomb Battle result from room state so it cannot reappear.
+  challengeResultTtlMs: intEnv('CHALLENGE_RESULT_TTL_MS', 8000, 500, 60_000),
   inviteSecret: process.env.INVITE_SECRET ?? null,
   passConfirmMs: intEnv('PASS_CONFIRM_MS', 0, 0, 5000),
   reconnectGraceMs: intEnv('RECONNECT_GRACE_MS', 20_000, 500, 300_000),

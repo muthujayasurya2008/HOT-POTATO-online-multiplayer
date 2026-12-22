@@ -35,6 +35,7 @@ describe('Double Bomb 4 Mini-Games & Universal BOMB_TRANSFER_SUCCESS', () => {
       proximityRssiThreshold: -45,
       proximityCooldownMs: 500,
       proximityConsecutiveHits: 2,
+      challengeResultTtlMs: 500,
     });
     events = [];
     engine.setEventListener((ev) => events.push(ev));
@@ -258,5 +259,43 @@ describe('Double Bomb 4 Mini-Games & Universal BOMB_TRANSFER_SUCCESS', () => {
       assert.equal(blocked.transferred, false);
       assert.equal(events.filter((e) => e.type === 'BOMB_TRANSFER_SUCCESS').length, 1);
     }
+  });
+
+  it('auto-expires finished Double Bomb Battle result and clears it on match finish/voting/close', () => {
+    const users = [makeUser('p1', 'P1'), makeUser('p2', 'P2'), makeUser('p3', 'P3')];
+    const t0 = 6_000_000;
+    const room = setupRoom(engine, 'double', users, t0);
+    const challenge = engine.startDoubleBombChallenge(room.code, 'p1', {
+      playerIds: ['p1', 'p2'],
+      forcedType: 'rapid_tap',
+    }, t0 + 100);
+
+    // Finish battle at t0 + 200.
+    for (let i = 0; i < RAPID_TAP_TARGET; i += 1) {
+      engine.submitChallengeAction(room.code, 'p1', { kind: 'tap' }, t0 + 200);
+    }
+    assert.equal(challenge.status, 'finished');
+    // Immediately after finish, visible in serializeForPlayer so clients receive result once.
+    assert.equal(engine.serializeForPlayer(room, 'p1', t0 + 300).challenge.status, 'finished');
+
+    // After challengeResultTtlMs (500ms in test), serialized challenge is null and tick clears it.
+    assert.equal(engine.serializeForPlayer(room, 'p1', t0 + 750).challenge, null);
+    engine.tick(t0 + 750);
+    assert.equal(room.challenge, null);
+
+    // Start a second battle, finish it, then end match immediately (before TTL) -> MUST clear on voting/finish.
+    const ch2 = engine.startDoubleBombChallenge(room.code, 'p1', {
+      playerIds: ['p1', 'p2'],
+      forcedType: 'rapid_tap',
+    }, t0 + 1000);
+    for (let i = 0; i < RAPID_TAP_TARGET; i += 1) {
+      engine.submitChallengeAction(room.code, 'p2', { kind: 'tap' }, t0 + 1050);
+    }
+    assert.equal(ch2.status, 'finished');
+    room.match.holders = ['p1', 'p2'];
+    engine.tick(room.match.deadline + 10);
+    assert.equal(room.status, 'voting');
+    assert.equal(room.challenge, null);
+    assert.equal(engine.serializeForPlayer(room, 'p1', room.match?.deadline ?? t0 + 70_000).challenge, null);
   });
 });

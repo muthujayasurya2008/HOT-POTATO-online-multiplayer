@@ -299,6 +299,7 @@ export class GameEngine {
     room.status = 'closed';
     room.match = null;
     room.voting = null;
+    room.challenge = null;
     room.startsAt = null;
     for (const p of room.players) {
       if (this.userRoom.get(p.id) === room.code) {
@@ -332,6 +333,7 @@ export class GameEngine {
         this.#persistCancelledMatch(room, now);
         room.status = 'lobby';
         room.match = null;
+        room.challenge = null;
         room.startsAt = null;
         room.players = room.players.filter((p) => p.id !== userId);
         if (wasHost && room.players.length > 0) {
@@ -1006,6 +1008,17 @@ export class GameEngine {
       if (room.status === 'active' && room.match) {
         const match = room.match;
 
+        // Auto-clear finished Double Bomb Battle results so stale win pop-ups never linger
+        // or get re-broadcast on subsequent room_state updates.
+        if (
+          room.challenge &&
+          room.challenge.status === 'finished' &&
+          room.challenge.endedAt !== null &&
+          now - room.challenge.endedAt >= (this.cfg.challengeResultTtlMs ?? 8000)
+        ) {
+          room.challenge = null;
+        }
+
         // Check match explosion deadline.
         if (now >= match.deadline) {
           this.#finishMatch(room, now);
@@ -1172,6 +1185,7 @@ export class GameEngine {
       };
       room.status = 'voting';
       room.match = null;
+      room.challenge = null;
       room.startsAt = null;
 
       if (eligibleVoters.length === 0) {
@@ -1234,6 +1248,7 @@ export class GameEngine {
     room.lastResult = result;
     room.match = null;
     room.voting = null;
+    room.challenge = null;
     room.startsAt = null;
     this.db.updateRoomStatus(room.code, 'finished', now);
     this.#emit(room, 'match_result');
@@ -1353,6 +1368,7 @@ export class GameEngine {
     room.status = 'finished';
     room.lastResult = result;
     room.voting = null;
+    room.challenge = null;
     room.match = null;
     room.startsAt = null;
     this.db.updateRoomStatus(room.code, 'finished', now);
@@ -1473,7 +1489,7 @@ export class GameEngine {
       })),
       match: matchView,
       voting: votingView,
-      challenge: serializeChallenge(room.challenge, now),
+      challenge: this.#serializeVisibleChallenge(room, now),
       lastResult: room.status === 'finished' ? room.lastResult : null,
     };
   }
@@ -1529,9 +1545,22 @@ export class GameEngine {
     return outcome;
   }
 
+  #serializeVisibleChallenge(room, now = Date.now()) {
+    const ch = room?.challenge;
+    if (!ch || room.status !== 'active') return null;
+    if (
+      ch.status === 'finished' &&
+      ch.endedAt !== null &&
+      now - ch.endedAt >= (this.cfg.challengeResultTtlMs ?? 8000)
+    ) {
+      return null;
+    }
+    return serializeChallenge(ch, now);
+  }
+
   getChallengeState(codeRaw, now = Date.now()) {
     const room = this.#requireRoom(codeRaw);
-    return serializeChallenge(room.challenge, now);
+    return this.#serializeVisibleChallenge(room, now);
   }
 
   clearChallenge(codeRaw, hostId) {
