@@ -27,15 +27,16 @@ export const config = Object.freeze({
   countdownMs: intEnv('COUNTDOWN_MS', 3000, 500, 15_000),
   countdownGoDelayMs: intEnv('COUNTDOWN_GO_DELAY_MS', 600, 0, 5000),
   invisibleHoldMs: intEnv('INVISIBLE_HOLD_MS', 10_000, 500, 60_000),
-  // Calibrated for ADVERTISE_TX_POWER_ULTRA_LOW (~15 cm close-range transfer).
-  // Both phones must agree (bilateral check) before transferring.
-  proximityRssiThreshold: intEnv('PROXIMITY_RSSI_THRESHOLD', -56, -100, -10),
-  proximityHysteresisDb: intEnv('PROXIMITY_HYSTERESIS_DB', 10, 2, 25),
-  proximityCooldownMs: intEnv('PROXIMITY_COOLDOWN_MS', 3000, 500, 30_000),
-  proximityReportMaxAgeMs: intEnv('PROXIMITY_REPORT_MAX_AGE_MS', 1200, 250, 10_000),
-  proximityConsecutiveHits: intEnv('PROXIMITY_CONSECUTIVE_HITS', 3, 1, 10),
-  proximityPeerMarginDb: intEnv('PROXIMITY_PEER_MARGIN_DB', 4, 0, 20),
-  proximityRequireBilateral: process.env.PROXIMITY_REQUIRE_BILATERAL !== 'false',
+  // Calibrated for ADVERTISE_TX_POWER_LOW (reliable touch / nearby ~15–30 cm transfer across Android phones).
+  // Uses conservative average when both phones report, while allowing single-sided reports so
+  // angled phones or asymmetric antennas never deadlock a real close-range transfer.
+  proximityRssiThreshold: intEnv('PROXIMITY_RSSI_THRESHOLD', -58, -100, -10),
+  proximityHysteresisDb: intEnv('PROXIMITY_HYSTERESIS_DB', 8, 2, 25),
+  proximityCooldownMs: intEnv('PROXIMITY_COOLDOWN_MS', 2500, 500, 30_000),
+  proximityReportMaxAgeMs: intEnv('PROXIMITY_REPORT_MAX_AGE_MS', 2500, 250, 10_000),
+  proximityConsecutiveHits: intEnv('PROXIMITY_CONSECUTIVE_HITS', 2, 1, 10),
+  proximityPeerMarginDb: intEnv('PROXIMITY_PEER_MARGIN_DB', 3, 0, 20),
+  proximityRequireBilateral: process.env.PROXIMITY_REQUIRE_BILATERAL === 'true',
   // Wi-Fi Aware RTT ranging is used strictly when tightly within range AND NOT contradicted by weak BLE.
   // Wi-Fi Direct DNS-SD is a 20–50 m radio and must NEVER relax the distance threshold.
   wifiAwareMaxDistanceMm: intEnv('WIFI_AWARE_MAX_DISTANCE_MM', 250, 100, 5000),

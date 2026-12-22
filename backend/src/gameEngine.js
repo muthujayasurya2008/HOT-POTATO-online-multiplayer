@@ -790,7 +790,7 @@ export class GameEngine {
       return { inRange: true, instant: true, score: 10000 - distMm, via: 'wifi_aware', rssi };
     }
 
-    const requireBilateral = this.cfg.proximityRequireBilateral !== false;
+    const requireBilateral = this.cfg.proximityRequireBilateral === true;
     const inBleRange =
       rssi !== null &&
       rssi >= threshold &&
