@@ -32,6 +32,11 @@ export const config = Object.freeze({
   proximityCooldownMs: intEnv('PROXIMITY_COOLDOWN_MS', 3000, 500, 30_000),
   proximityReportMaxAgeMs: intEnv('PROXIMITY_REPORT_MAX_AGE_MS', 1500, 250, 10_000),
   proximityConsecutiveHits: intEnv('PROXIMITY_CONSECUTIVE_HITS', 2, 1, 10),
+  // Hybrid Wi-Fi Aware (NAN ranging) + Wi-Fi Direct (DNS-SD) fusion tuning.
+  wifiAwareMaxDistanceMm: intEnv('WIFI_AWARE_MAX_DISTANCE_MM', 600, 100, 5000),
+  wifiAwareHysteresisMm: intEnv('WIFI_AWARE_HYSTERESIS_MM', 350, 100, 2000),
+  wifiHybridConfirmMs: intEnv('WIFI_HYBRID_CONFIRM_MS', 2500, 500, 10_000),
+  wifiHybridRssiBonusDb: intEnv('WIFI_HYBRID_RSSI_BONUS_DB', 4, 0, 15),
   inviteSecret: process.env.INVITE_SECRET ?? null,
   passConfirmMs: intEnv('PASS_CONFIRM_MS', 0, 0, 5000),
   reconnectGraceMs: intEnv('RECONNECT_GRACE_MS', 20_000, 500, 300_000),

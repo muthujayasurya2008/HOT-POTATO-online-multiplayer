@@ -539,22 +539,55 @@ export class GameEngine {
 
     for (const item of safeReadings) {
       const tag = typeof item?.tag === 'string' ? item.tag.toLowerCase() : '';
-      const source = item?.source === 'nfc' ? 'nfc' : 'ble';
-      // Change 1: BLE-only automatic proximity transfer (NFC disabled).
-      if (!tag || source !== 'ble') continue;
+      const source = typeof item?.source === 'string' ? item.source.toLowerCase() : 'ble';
+      // Supported radios: BLE, Wi-Fi Aware (NAN ranging), and Wi-Fi Direct (DNS-SD).
+      // Manual transfer and NFC remain disabled.
+      if (!tag) continue;
+      if (source !== 'ble' && source !== 'wifi_aware' && source !== 'wifi_direct') continue;
       const targetUserId = match.userByBleTag.get(tag);
       if (!targetUserId || targetUserId === reporterUserId) continue;
 
+      const key = `${reporterUserId}->${targetUserId}`;
+      if (source === 'wifi_aware') {
+        const distanceMm = Number(item?.distanceMm);
+        const rssi = item?.rssi !== undefined ? Number(item.rssi) : null;
+        if (Number.isFinite(distanceMm) && distanceMm >= 0 && distanceMm <= 50_000) {
+          match.wifiAwareSightings.set(key, {
+            distanceMm,
+            rssi: Number.isFinite(rssi) && rssi >= -127 && rssi <= 20 ? rssi : null,
+            at: now,
+          });
+        }
+        if (Number.isFinite(rssi) && rssi >= -127 && rssi <= 20) {
+          match.sightings.set(key, { rssi, at: now });
+        }
+        continue;
+      }
+
+      if (source === 'wifi_direct') {
+        match.wifiDirectSightings.set(key, { at: now });
+        continue;
+      }
+
       const rssi = Number(item?.rssi);
       if (!Number.isFinite(rssi) || rssi < -127 || rssi > 20) continue;
-      const key = `${reporterUserId}->${targetUserId}`;
       match.sightings.set(key, { rssi, at: now });
     }
 
-    // Prune stale sightings to keep memory bounded and prevent ghost passes.
+    // Prune stale sightings across all radios to prevent ghost transfers.
     for (const [k, s] of match.sightings.entries()) {
       if (now - s.at > this.cfg.proximityReportMaxAgeMs) {
         match.sightings.delete(k);
+      }
+    }
+    for (const [k, s] of match.wifiAwareSightings.entries()) {
+      if (now - s.at > this.cfg.proximityReportMaxAgeMs) {
+        match.wifiAwareSightings.delete(k);
+      }
+    }
+    for (const [k, s] of match.wifiDirectSightings.entries()) {
+      if (now - s.at > this.cfg.wifiHybridConfirmMs) {
+        match.wifiDirectSightings.delete(k);
       }
     }
 
@@ -609,15 +642,19 @@ export class GameEngine {
 
     match.sightings.delete(`${fromId}->${toId}`);
     match.sightings.delete(`${toId}->${fromId}`);
+    match.wifiAwareSightings.delete(`${fromId}->${toId}`);
+    match.wifiAwareSightings.delete(`${toId}->${fromId}`);
+    match.wifiDirectSightings.delete(`${fromId}->${toId}`);
+    match.wifiDirectSightings.delete(`${toId}->${fromId}`);
     this.#clearStreaksForTransfer(match, slotIdx, fromId, toId);
 
     if (room.setup.mode === 'invisible') {
       // NEVER record public pass history in Invisible Bomb mode.
       match.secretReceivedAt = now;
     } else {
-      match.passed = via === 'nfc'
-        ? { index: slotIdx, from: fromId, to: toId, at: now, via: 'nfc' }
-        : { index: slotIdx, from: fromId, to: toId, at: now };
+      match.passed = via === 'ble'
+        ? { index: slotIdx, from: fromId, to: toId, at: now }
+        : { index: slotIdx, from: fromId, to: toId, at: now, via };
     }
 
     // Change 4: Universal transfer confirmation sound in ALL existing modes
@@ -690,10 +727,61 @@ export class GameEngine {
     return Math.max(freshAb, freshBa);
   }
 
+  #effectiveWifiAwareDistanceMm(match, userA, userB, now) {
+    const maxAge = this.cfg.proximityReportMaxAgeMs;
+    const ab = match.wifiAwareSightings.get(`${userA}->${userB}`);
+    const ba = match.wifiAwareSightings.get(`${userB}->${userA}`);
+    const freshAb = ab && now - ab.at <= maxAge ? ab.distanceMm : null;
+    const freshBa = ba && now - ba.at <= maxAge ? ba.distanceMm : null;
+    if (freshAb === null && freshBa === null) return null;
+    if (freshAb === null) return freshBa;
+    if (freshBa === null) return freshAb;
+    return Math.min(freshAb, freshBa);
+  }
+
+  #hasWifiDirectConfirm(match, userA, userB, now) {
+    const maxAge = this.cfg.wifiHybridConfirmMs ?? 2500;
+    const ab = match.wifiDirectSightings.get(`${userA}->${userB}`);
+    const ba = match.wifiDirectSightings.get(`${userB}->${userA}`);
+    return Boolean((ab && now - ab.at <= maxAge) || (ba && now - ba.at <= maxAge));
+  }
+
+  /**
+   * Fuses Wi-Fi Aware hardware ranging, Wi-Fi Direct peer confirmation, and BLE RSSI.
+   * Priority:
+   * 1. Wi-Fi Aware (`distanceMm <= wifiAwareMaxDistanceMm`) -> instant, highest specificity.
+   * 2. Wi-Fi Direct + BLE hybrid (`rssi >= threshold - bonus`) -> instant, cross-checked.
+   * 3. BLE-only (`rssi >= threshold`) -> multi-hit confirmation fallback.
+   */
+  #evaluatePairProximity(match, userA, userB, now) {
+    const maxDistMm = this.cfg.wifiAwareMaxDistanceMm ?? 600;
+    const distMm = this.#effectiveWifiAwareDistanceMm(match, userA, userB, now);
+    if (distMm !== null && distMm <= maxDistMm) {
+      return { inRange: true, instant: true, score: 10000 - distMm, via: 'wifi_aware' };
+    }
+
+    const rssi = this.#effectiveRssi(match, userA, userB, now);
+    const threshold = this.cfg.proximityRssiThreshold;
+    const hasWifiDirect = this.#hasWifiDirectConfirm(match, userA, userB, now);
+    const bonusDb = this.cfg.wifiHybridRssiBonusDb ?? 4;
+    if (hasWifiDirect && rssi !== null && rssi >= threshold - bonusDb) {
+      return { inRange: true, instant: true, score: 1000 + rssi, via: 'wifi_hybrid' };
+    }
+
+    if (rssi !== null && rssi >= threshold) {
+      return { inRange: true, instant: false, score: rssi, via: 'ble' };
+    }
+
+    return { inRange: false, instant: false, score: -Infinity, via: null };
+  }
+
   #pruneSeparatedEncounters(match, now) {
     const exitThreshold = this.cfg.proximityRssiThreshold - (this.cfg.proximityHysteresisDb ?? 8);
+    const exitDistMm = (this.cfg.wifiAwareMaxDistanceMm ?? 600) + (this.cfg.wifiAwareHysteresisMm ?? 350);
     const isSeparated = (pairKey) => {
       const [uA, uB] = pairKey.split('|');
+      const distMm = this.#effectiveWifiAwareDistanceMm(match, uA, uB, now);
+      if (distMm !== null && distMm <= exitDistMm) return false;
       const rssi = this.#effectiveRssi(match, uA, uB, now);
       return rssi === null || rssi < exitThreshold;
     };
@@ -720,7 +808,6 @@ export class GameEngine {
       return { transferred: false, battleTriggered: false };
     }
 
-    const threshold = this.cfg.proximityRssiThreshold;
     const requiredHits = this.cfg.proximityConsecutiveHits;
     const activeBattlePlayers =
       room.challenge && room.challenge.status === 'active'
@@ -755,11 +842,11 @@ export class GameEngine {
         this.#isPairLocked(match, holderA, holderB, now);
 
       if (pA?.connected && pB?.connected && !battleBlocked) {
-        const rssi = this.#effectiveRssi(match, holderA, holderB, now);
-        if (rssi !== null && rssi >= threshold) {
+        const prox = this.#evaluatePairProximity(match, holderA, holderB, now);
+        if (prox.inRange) {
           const nextCount = (match.battleStreaks.get(pairKey) ?? 0) + 1;
           match.battleStreaks.set(pairKey, nextCount);
-          if (nextCount >= requiredHits) {
+          if (prox.instant || nextCount >= requiredHits) {
             const challenge = createChallenge({
               playerIds: [holderA, holderB],
               previousType: room.lastChallengeType,
@@ -774,6 +861,10 @@ export class GameEngine {
             match.battleStreaks.delete(pairKey);
             match.sightings.delete(`${holderA}->${holderB}`);
             match.sightings.delete(`${holderB}->${holderA}`);
+            match.wifiAwareSightings.delete(`${holderA}->${holderB}`);
+            match.wifiAwareSightings.delete(`${holderB}->${holderA}`);
+            match.wifiDirectSightings.delete(`${holderA}->${holderB}`);
+            match.wifiDirectSightings.delete(`${holderB}->${holderA}`);
             this.#clearStreaksForTransfer(match, 0, holderA, holderB);
             this.#clearStreaksForTransfer(match, 1, holderA, holderB);
             this.#emit(room, 'challenge_state');
@@ -808,7 +899,9 @@ export class GameEngine {
       }
 
       let bestTargetId = null;
-      let bestRssi = -Infinity;
+      let bestScore = -Infinity;
+      let bestInstant = false;
+      let bestVia = 'ble';
 
       for (const cand of room.players) {
         if (!cand.connected) continue;
@@ -816,18 +909,18 @@ export class GameEngine {
         // Lock players currently competing in an active Double Bomb Battle.
         if (activeBattlePlayers.has(cand.id)) continue;
         // Never fall through to a normal bomb transfer between two bomb holders.
-        // Situation B triggers Double Bomb Battle; Situation C (1 player holds both) still
-        // transfers to non-holders cleanly.
         if (match.holders.includes(cand.id)) continue;
         // Prevent conflicting reverse/swap transfer or repeated trigger in same encounter.
         const pKey = this.#pairKey(holderId, cand.id);
         if (this.#isPairLocked(match, holderId, cand.id, now)) continue;
         if (match.activeEncounters.has(pKey)) continue;
 
-        const rssi = this.#effectiveRssi(match, holderId, cand.id, now);
-        if (rssi !== null && rssi >= threshold && rssi > bestRssi) {
-          bestRssi = rssi;
+        const prox = this.#evaluatePairProximity(match, holderId, cand.id, now);
+        if (prox.inRange && prox.score > bestScore) {
+          bestScore = prox.score;
           bestTargetId = cand.id;
+          bestInstant = prox.instant;
+          bestVia = prox.via ?? 'ble';
         }
       }
 
@@ -846,9 +939,9 @@ export class GameEngine {
       }
       match.streaks.set(streakKey, nextCount);
 
-      if (nextCount >= requiredHits) {
-        // Execute authoritative one-way automatic BLE transfer.
-        this.#applyTransfer(room, match, index, holderId, bestTargetId, now, 'ble');
+      if (bestInstant || nextCount >= requiredHits) {
+        // Execute authoritative one-way automatic transfer via winning radio.
+        this.#applyTransfer(room, match, index, holderId, bestTargetId, now, bestVia);
         anyTransfer = true;
       }
     }
@@ -985,6 +1078,8 @@ export class GameEngine {
       bleTagByUser,
       userByBleTag,
       sightings: new Map(),
+      wifiAwareSightings: new Map(),
+      wifiDirectSightings: new Map(),
       streaks: new Map(),
       battleStreaks: new Map(),
       activeEncounters: new Set(),
@@ -1305,6 +1400,7 @@ export class GameEngine {
         roomTag: m.roomTag,
         myTag: m.bleTagByUser.get(viewerUserId) ?? null,
         rssiThreshold: this.cfg.proximityRssiThreshold,
+        wifiAwareMaxDistanceMm: this.cfg.wifiAwareMaxDistanceMm,
         cooldownMs: this.cfg.proximityCooldownMs,
         cooldownUntil: activeCooldownUntil,
       };
