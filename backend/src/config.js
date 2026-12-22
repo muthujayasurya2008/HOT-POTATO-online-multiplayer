@@ -30,11 +30,12 @@ export const config = Object.freeze({
   // Calibrated for ADVERTISE_TX_POWER_LOW (reliable touch / nearby ~15–30 cm transfer across Android phones).
   // Uses conservative average when both phones report, while allowing single-sided reports so
   // angled phones or asymmetric antennas never deadlock a real close-range transfer.
-  proximityRssiThreshold: intEnv('PROXIMITY_RSSI_THRESHOLD', -58, -100, -10),
+  proximityRssiThreshold: intEnv('PROXIMITY_RSSI_THRESHOLD', -56, -100, -10),
   proximityHysteresisDb: intEnv('PROXIMITY_HYSTERESIS_DB', 8, 2, 25),
-  proximityCooldownMs: intEnv('PROXIMITY_COOLDOWN_MS', 2500, 500, 30_000),
-  proximityReportMaxAgeMs: intEnv('PROXIMITY_REPORT_MAX_AGE_MS', 2500, 250, 10_000),
-  proximityConsecutiveHits: intEnv('PROXIMITY_CONSECUTIVE_HITS', 2, 1, 10),
+  proximityCooldownMs: intEnv('PROXIMITY_COOLDOWN_MS', 2000, 500, 30_000),
+  proximityReportMaxAgeMs: intEnv('PROXIMITY_REPORT_MAX_AGE_MS', 1500, 250, 10_000),
+  // 1-hit instant transfer on first close reading (zero extra round-trip wait).
+  proximityConsecutiveHits: intEnv('PROXIMITY_CONSECUTIVE_HITS', 1, 1, 10),
   proximityPeerMarginDb: intEnv('PROXIMITY_PEER_MARGIN_DB', 3, 0, 20),
   proximityRequireBilateral: process.env.PROXIMITY_REQUIRE_BILATERAL === 'true',
   // Wi-Fi Aware RTT ranging is used strictly when tightly within range AND NOT contradicted by weak BLE.
