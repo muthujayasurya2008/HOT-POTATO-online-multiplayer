@@ -651,15 +651,16 @@ export class GameEngine {
     this.#clearStreaksForTransfer(match, slotIdx, fromId, toId);
 
     if (room.setup.mode === 'invisible') {
-      // NEVER record public pass history in Invisible Bomb mode.
+      // NEVER record public pass history OR emit transfer confirmation sound in Invisible Bomb mode.
       match.secretReceivedAt = now;
-    } else {
-      match.passed = via === 'ble'
-        ? { index: slotIdx, from: fromId, to: toId, at: now }
-        : { index: slotIdx, from: fromId, to: toId, at: now, via };
+      return;
     }
 
-    // Change 4: Universal transfer confirmation sound in ALL existing modes
+    match.passed = via === 'ble'
+      ? { index: slotIdx, from: fromId, to: toId, at: now }
+      : { index: slotIdx, from: fromId, to: toId, at: now, via };
+
+    // Transfer confirmation sound in Classic & Double Bomb modes
     // (delivered exclusively to sender + receiver sockets — zero third-party leak).
     const transferId = createId('txf');
     this.#emit(room, 'BOMB_TRANSFER_SUCCESS', {

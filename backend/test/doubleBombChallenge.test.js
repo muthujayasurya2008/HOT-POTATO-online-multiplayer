@@ -222,7 +222,7 @@ describe('Double Bomb 4 Mini-Games & Universal BOMB_TRANSFER_SUCCESS', () => {
     assert.equal(challenge.winnerId, 'p2');
   });
 
-  it('BOMB_TRANSFER_SUCCESS fires in ALL existing modes (Classic, Double Bomb, Invisible) on success only', () => {
+  it('BOMB_TRANSFER_SUCCESS fires in Classic & Double Bomb on success only, and is SILENT in Invisible Mode', () => {
     const users = [makeUser('p1', 'P1'), makeUser('p2', 'P2'), makeUser('p3', 'P3')];
 
     for (const mode of ['classic', 'double', 'invisible']) {
@@ -243,11 +243,15 @@ describe('Double Bomb 4 Mini-Games & Universal BOMB_TRANSFER_SUCCESS', () => {
       engine.reportProximity(room.code, 'p1', [{ tag: tagP3, rssi: -80 }], t0 + 200);
       assert.equal(events.filter((e) => e.type === 'BOMB_TRANSFER_SUCCESS').length, 0);
 
-      // Successful BLE transfer emits 1 event in EVERY mode (delivered exclusively to sender + receiver).
+      // Successful BLE transfer emits 1 event in Classic/Double, and 0 events in Invisible Mode.
       engine.reportProximity(room.code, 'p1', [{ tag: tagP3, rssi: -40 }], t0 + 300);
       const r = engine.reportProximity(room.code, 'p1', [{ tag: tagP3, rssi: -39 }], t0 + 400);
       assert.equal(r.transferred, true);
       const txEvents = events.filter((e) => e.type === 'BOMB_TRANSFER_SUCCESS');
+      if (mode === 'invisible') {
+        assert.equal(txEvents.length, 0, 'Invisible Mode MUST NOT emit BOMB_TRANSFER_SUCCESS');
+        continue;
+      }
       assert.equal(txEvents.length, 1, `Expected 1 BOMB_TRANSFER_SUCCESS in ${mode} mode`);
       assert.equal(txEvents[0].fromId, 'p1');
       assert.equal(txEvents[0].toId, 'p3');
